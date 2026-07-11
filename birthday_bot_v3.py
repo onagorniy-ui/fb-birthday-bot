@@ -4,7 +4,7 @@ import json
 import os
 import subprocess
 import random
-from datetime import date
+from datetime import date # дата
 
 
 # ---------------- MESSAGES ----------------
