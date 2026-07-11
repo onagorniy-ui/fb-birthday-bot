@@ -1,0 +1,8 @@
+# Ignore everything
+*
+
+# Except birthday_bot_v3.py
+!birthday_bot_v3.py
+
+# And this .gitignore itself
+!.gitignore
