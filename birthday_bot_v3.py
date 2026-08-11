@@ -12,12 +12,12 @@ from datetime import date # дата
 message_male = """{name}, з твоїм днем 🥳
 Нехай кожен твій крок буде впевненим і під доброю зіркою 🌟
 Бажаю сили, натхнення та правильного курсу у всіх справах 💪
-Нехай поруч буде команда, з якою можна підкорити будь-які горизонти 🚀"""
+І щоб поруч була команда, з якою можна підкорити будь-які горизонти 🚀"""
 
 message_female = """{name}, з твоїм днем! 🥳
-Хай кожен день додає яскравих барв у твоє життя 🎨
-Бажаю натхнення, радості та легких вітрів змін 🦋
-Нехай твій корабель буде міцним, а команда - сильною ✨"""
+Нехай кожен день додає яскравих барв у твоє життя 🎨
+Бажаю тобі натхнення, радості та легких вітрів змін 🦋
+І щоб твій корабель був міцним, а команда - сильною ✨"""
 
 
 # ---------------- NAME LOGIC ----------------
@@ -177,6 +177,7 @@ def click_continue_if_exists(page):
                 btn = page.locator(sel)
                 if btn.count() > 0:
                     btn.first.wait_for(state="visible", timeout=8000)
+                    time.sleep(1)
                     btn.first.click()
                     print("Clicked Continue")
                     return True
@@ -225,7 +226,7 @@ with sync_playwright() as p:
 
     page.wait_for_selector('[data-pagelet="CometBirthdaysToday"]', timeout=15000)
 
-    page.mouse.wheel(0, 2000)
+    page.mouse.wheel(0, 3000)
     time.sleep(2)
 
     print("Парсимо дні народження...")
