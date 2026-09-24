@@ -4,32 +4,54 @@ import json
 import os
 import subprocess
 import random
-from datetime import date # дата
+from datetime import date  # дата
 
 
 # ---------------- MESSAGES ----------------
 
 message_male = """{name}, з твоїм днем 🥳
-Нехай кожен твій крок буде впевненим і під доброю зіркою 🌟
-Бажаю сили, натхнення та правильного курсу у всіх справах 💪
-І щоб поруч була команда, з якою можна підкорити будь-які горизонти 🚀"""
+Бажаю, щоб цей рік приніс більше хороших людей, сильних ідей і саме твоїх моментів 😎
+Нехай справи рухаються вперед, а життя не забуває приємно дивувати.
+Файного тобі року 🚀"""
 
 message_female = """{name}, з твоїм днем! 🥳
-Нехай кожен день додає яскравих барв у твоє життя 🎨
-Бажаю тобі натхнення, радості та легких вітрів змін 🦋
-І щоб твій корабель був міцним, а команда - сильною ✨"""
+Бажаю, щоб цей рік був про тебе 🦋.
+Більше приємних зустрічей, красивих моментів і спонтанних «а чому б і так!» ✨
+Нехай буде багато приводів посміхатися і жити так, як тобі подобається ❤️"""
 
 
 # ---------------- NAME LOGIC ----------------
 
+
 def transliterate(name):
     mapping = {
-        "ya": "я", "yu": "ю", "ye": "є", "yi": "ї",
-        "a": "а", "b": "б", "v": "в", "g": "г", "d": "д",
-        "e": "е", "z": "з", "y": "и", "i": "і", "k": "к",
-        "l": "л", "m": "м", "n": "н", "o": "о", "p": "п",
-        "r": "р", "s": "с", "t": "т", "u": "у", "f": "ф",
-        "h": "х", "c": "ц", "j": "й"
+        "ya": "я",
+        "yu": "ю",
+        "ye": "є",
+        "yi": "ї",
+        "a": "а",
+        "b": "б",
+        "v": "в",
+        "g": "г",
+        "d": "д",
+        "e": "е",
+        "z": "з",
+        "y": "и",
+        "i": "і",
+        "k": "к",
+        "l": "л",
+        "m": "м",
+        "n": "н",
+        "o": "о",
+        "p": "п",
+        "r": "р",
+        "s": "с",
+        "t": "т",
+        "u": "у",
+        "f": "ф",
+        "h": "х",
+        "c": "ц",
+        "j": "й",
     }
 
     name_low = name.lower()
@@ -37,8 +59,8 @@ def transliterate(name):
     i = 0
 
     while i < len(name_low):
-        if i + 1 < len(name_low) and name_low[i:i+2] in mapping:
-            result += mapping[name_low[i:i+2]]
+        if i + 1 < len(name_low) and name_low[i : i + 2] in mapping:
+            result += mapping[name_low[i : i + 2]]
             i += 2
         else:
             result += mapping.get(name_low[i], name_low[i])
@@ -60,7 +82,6 @@ def shorten_name(name):
         "Роман": "Рома",
         "Максим": "Макс",
         "Євген": "Женя",
-
         "Юлія": "Юля",
         "Олена": "Лєна",
         "Наталія": "Наташа",
@@ -70,7 +91,7 @@ def shorten_name(name):
         "Марія": "Маша",
         "Надія": "Надя",
         "Ірина": "Іра",
-        "Світлана": "Свєта"
+        "Світлана": "Свєта",
     }
 
     return diminutives.get(name, name)
@@ -84,7 +105,7 @@ def vocative(name):
         "Юля": "Юлю",
         "Настя": "Настю",
         "Оля": "Олю",
-        "Ілля": "Іллею"
+        "Ілля": "Іллею",
     }
 
     if name in exceptions:
@@ -124,11 +145,10 @@ def normalize_name(name):
         "Tatyana": "Тетяна",
         "Kateryna": "Катерина",
         "Andrii": "Андрій",
-
         # твої кейси
         "Kolya": "Коля",
         "Nadia": "Надя",
-        "Юлия": "Юля"
+        "Юлия": "Юля",
     }
 
     if name in dictionary:
@@ -164,12 +184,9 @@ def save_sent(data):
 
 # ---------------- HELPER ----------------
 
+
 def click_continue_if_exists(page):
-    selectors = [
-        "text=Продовжити",
-        "text=Продолжить",
-        "text=Continue"
-    ]
+    selectors = ["text=Продовжити", "text=Продолжить", "text=Continue"]
 
     for attempt in range(3):
         for sel in selectors:
@@ -192,6 +209,7 @@ def click_continue_if_exists(page):
 
 # ---------------- MAIN ----------------
 
+
 def cleanup_chrome_locks(profile_dir="./fb_profile"):
     """Видаляємо залишкові файли блокування Chrome після некоректного завершення."""
     for lock_file in ["SingletonLock", "SingletonCookie", "SingletonSocket"]:
@@ -199,6 +217,7 @@ def cleanup_chrome_locks(profile_dir="./fb_profile"):
         if os.path.exists(path):
             os.remove(path)
             print(f"🧹 Видалено блокування: {lock_file}")
+
 
 cleanup_chrome_locks()
 
@@ -222,7 +241,9 @@ with sync_playwright() as p:
     input("Залогінься і натисни Enter")
 
     today_str = date.today().strftime("%Y%%2F%m%%2F%d")
-    page.goto(f"https://www.facebook.com/events/birthdays/?extra_data[start_date]={today_str}&extra_data[notif_type]=birthday_reminder&ref=notif")
+    page.goto(
+        f"https://www.facebook.com/events/birthdays/?extra_data[start_date]={today_str}&extra_data[notif_type]=birthday_reminder&ref=notif"
+    )
 
     page.wait_for_selector('[data-pagelet="CometBirthdaysToday"]', timeout=15000)
 
@@ -275,12 +296,16 @@ with sync_playwright() as p:
         first_raw = person.split()[0]
 
         ua_name = normalize_name(first_raw)
-        short_name = shorten_name(ua_name)   # 🔥 НОВЕ
-        voc_name = vocative(short_name)      # 🔥 використовуємо скорочення
+        short_name = shorten_name(ua_name)  # 🔥 НОВЕ
+        voc_name = vocative(short_name)  # 🔥 використовуємо скорочення
 
         gender = detect_gender(first_raw)
 
-        text = message_female.format(name=voc_name) if gender == "female" else message_male.format(name=voc_name)
+        text = (
+            message_female.format(name=voc_name)
+            if gender == "female"
+            else message_male.format(name=voc_name)
+        )
 
         print("Пишу:", person)
 
