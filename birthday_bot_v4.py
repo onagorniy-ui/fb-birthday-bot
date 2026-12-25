@@ -400,6 +400,15 @@ COMPOSER_SELECTORS = [
     'div[aria-placeholder="Aa"][contenteditable="true"]',
     'div[contenteditable="true"][role="textbox"]',
 ]
+BAD_COMPOSER_RE = re.compile(
+    r"коментар|комментар|comment|відповід|ответ|reply|"
+    r"що у вас на думці|о чем вы думаете|what.?s on your mind",
+    re.I,
+)
+GOOD_COMPOSER_RE = re.compile(
+    r"повідомлен|сообщен|message|написать|напишіть|напишите|\baa\b",
+    re.I,
+)
 HEADER_GENERIC = {
     "messenger",
     "facebook",
@@ -1237,7 +1246,7 @@ def click_message_button(page):
     return False
 
 
-def find_composer(page):
+def find_composers(page):
     labeled = []
     other = []
     seen = set()
@@ -1262,7 +1271,11 @@ def find_composer(page):
                             ],
                         )
                     )
-                    if SEARCH_RE.search(label or "") or TO_RE.search(label or ""):
+                    if (
+                        SEARCH_RE.search(label or "")
+                        or TO_RE.search(label or "")
+                        or BAD_COMPOSER_RE.search(label or "")
+                    ):
                         continue
                     box = el.bounding_box()
                     key = (
@@ -1273,17 +1286,30 @@ def find_composer(page):
                     if key in seen:
                         continue
                     seen.add(key)
-                    if re.search(r"повідомлен|message|написать|^aa$", label or "", re.I):
+                    if GOOD_COMPOSER_RE.search(label or ""):
                         labeled.append(el)
                     else:
                         other.append(el)
                 except Exception:
                     continue
-    if labeled:
-        return labeled[-1]
-    if other:
-        return other[-1]
-    return None
+    return list(reversed(labeled)) + list(reversed(other))
+
+
+def find_composer(page):
+    candidates = find_composers(page)
+    return candidates[0] if candidates else None
+
+
+def frames_body_text(page) -> str:
+    parts = []
+    for frame in page.frames:
+        try:
+            txt = frame.evaluate("() => (document.body && document.body.innerText) || ''")
+            if txt:
+                parts.append(txt)
+        except Exception:
+            continue
+    return "\n".join(parts)
 
 
 def click_gate(page):
@@ -1359,7 +1385,27 @@ def wait_composer(page, timeout=40, person=None, trust_widget=False):
             goto_page(page, thread_url(person), timeout=45000)
             time.sleep(1)
             continue
-        if person and ("/messages/new" in page.url or new_message_open(page)):
+        candidates = find_composers(page)
+        for cand in candidates:
+            if person is None or composer_ready(page, cand, person, trust_widget):
+                return cand
+        if (
+            candidates
+            and person
+            and on_thread(page)
+            and recipient_matches(page, person.name) == "mismatch"
+        ):
+            print("  відкрився інший чат")
+            return None
+
+        body_text = frames_body_text(page)
+        if person and (
+            "/messages/new" in page.url
+            or (
+                re.search(r"(?:^|\n)\s*(?:Кому|To):?\s*(?:\n|$)", body_text)
+                and new_message_open(page)
+            )
+        ):
             if not picked_recipient:
                 picked_recipient = True
                 if not pick_recipient(page, person.name):
@@ -1371,30 +1417,18 @@ def wait_composer(page, timeout=40, person=None, trust_widget=False):
             if box and option_matches(composer_label(box), person.name):
                 return box
             return None
-        box = find_composer(page)
-        if (
-            box
-            and person
-            and on_thread(page)
-            and not composer_ready(page, box, person, trust_widget)
-            and recipient_matches(page, person.name) == "mismatch"
-        ):
-            print("  відкрився інший чат")
-            return None
-        if box and (person is None or composer_ready(page, box, person, trust_widget)):
-            return box
-        if chat_locked(page):
+        if is_locked_banner(body_text) and chat_locked(page):
             print("  чат недоступний: людина ще не заходила в Messenger")
             return None
-        if gate_clicks < 2 and click_gate(page):
+        if gate_clicks < 2 and GATE_RE.search(body_text) and click_gate(page):
             gate_clicks += 1
             time.sleep(1)
             continue
-        if pin_blocked(page) and not pin_announced:
+        if not pin_announced and PIN_RE.search(body_text) and pin_blocked(page):
             print("  чат просить PIN — введи його у вікні Chrome, я почекаю")
             deadline = max(deadline, time.time() + 90)
             pin_announced = True
-        time.sleep(0.5)
+        time.sleep(0.9)
     return None
 
 
@@ -1482,12 +1516,12 @@ def composer_ready(page, box, person, trust_widget=False):
     if "/messages/new" in (page.url or ""):
         return False
     label = composer_label(box)
-    if re.search(r"коментар|comment", label, re.I):
+    if BAD_COMPOSER_RE.search(label):
         return False
     if option_matches(label, person.name):
         return True
     if trust_widget and profile_url_matches(page.url, person):
-        return bool(re.search(r"повідомлен|сообщен|message|написать|напишіть|^aa$", label, re.I))
+        return bool(GOOD_COMPOSER_RE.search(label))
     if not on_thread(page):
         return False
     if person.key.startswith("id:") and person.key[3:] not in (page.url or ""):
@@ -1738,18 +1772,21 @@ def click_send_button(page, box, text):
 
 def close_chat(page):
     closed = False
+    css_sel = (
+        '[aria-label*="Закрыть чат" i], '
+        '[aria-label*="Закрити чат" i], '
+        '[aria-label*="Close chat" i]'
+    )
     for _ in range(4):
         button = None
         for frame in page.frames:
-            buttons = frame.get_by_role(
-                "button", name=re.compile(r"закрити чат|закрыть чат|close chat", re.I)
-            )
+            loc = frame.locator(css_sel)
             try:
-                count = buttons.count()
+                count = loc.count()
             except Exception:
                 continue
             for i in range(min(count, 6)):
-                btn = buttons.nth(i)
+                btn = loc.nth(i)
                 try:
                     if btn.is_visible():
                         button = btn
@@ -1759,9 +1796,28 @@ def close_chat(page):
             if button:
                 break
         if not button:
+            for frame in page.frames:
+                buttons = frame.get_by_role(
+                    "button", name=re.compile(r"закрити чат|закрыть чат|close chat", re.I)
+                )
+                try:
+                    count = buttons.count()
+                except Exception:
+                    continue
+                for i in range(min(count, 6)):
+                    btn = buttons.nth(i)
+                    try:
+                        if btn.is_visible():
+                            button = btn
+                            break
+                    except Exception:
+                        continue
+                if button:
+                    break
+        if not button:
             break
         try:
-            button.click()
+            button.click(timeout=2000)
             closed = True
             time.sleep(0.3)
         except Exception:
@@ -2380,6 +2436,12 @@ def check_names():
         fails += 1
     if "Сообщение" not in MESSAGE_BUTTON_NAMES:
         print("FAIL відсутня кнопка «Сообщение»")
+        fails += 1
+    if not GOOD_COMPOSER_RE.search("Сообщение") or not GOOD_COMPOSER_RE.search("Сообщение Aa"):
+        print("FAIL GOOD_COMPOSER_RE не розпізнав Сообщение")
+        fails += 1
+    if not BAD_COMPOSER_RE.search("Напишите комментарий…") or not BAD_COMPOSER_RE.search("Напишіть коментар..."):
+        print("FAIL BAD_COMPOSER_RE не відсіяв поле коментарів")
         fails += 1
     if option_matches("Даша", "Даша Панченко"):
         print("FAIL у «Кому» вистачило самого імені")
