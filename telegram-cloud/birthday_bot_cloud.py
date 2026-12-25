@@ -499,6 +499,13 @@ LOCKED_RE = re.compile(
     r"коли .+ зайде в Messenger|когда .+ зайдет в Messenger",
     re.I,
 )
+RESTRICTED_RE = re.compile(
+    r"подтвердить личность|как подтвердить личность|"
+    r"підтвердити особу|підтвердьте особу|confirm your identity|"
+    r"действия ограничены из-за подозрительной активности|"
+    r"дії обмежено через підозрілу активність",
+    re.I,
+)
 PIN_RE = re.compile(r"PIN-код|пін-код|пин-код|Enter your PIN|введіть PIN|введи PIN|введите PIN", re.I)
 SEARCH_RE = re.compile(r"пошук|поиск|search|шукати|искать", re.I)
 TO_RE = re.compile(r"кому|^to\b|отримувач|recipient", re.I)
@@ -1541,6 +1548,14 @@ def is_locked_banner(text):
     return bool(LOCKED_RE.search(text or ""))
 
 
+def is_restricted_banner(text) -> bool:
+    return bool(RESTRICTED_RE.search(text or ""))
+
+
+def account_restricted(page) -> bool:
+    return is_restricted_banner(frames_body_text(page))
+
+
 def chat_locked(page):
     """Після «Продовжити» Facebook ховає поле, доки людина сама не відкриє Messenger."""
     for frame in main_frames(page):
@@ -1709,6 +1724,9 @@ def wait_composer(page, timeout=32, person=None, trust_widget=False, pin_callbac
             return None
         if is_locked_banner(body_text) and chat_locked(page):
             print("  чат недоступний: людина ще не заходила в Messenger")
+            return None
+        if is_restricted_banner(body_text):
+            print("  ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу («Подтвердить личность»)")
             return None
         if gate_clicks < 2 and GATE_RE.search(body_text) and click_gate(page):
             gate_clicks += 1
@@ -2322,6 +2340,8 @@ def open_chat(page, person, pin_callback=None):
     if box and not chat_matches_person(page, person):
         print("  відкрився інший чат")
         box = None
+    if not box and account_restricted(page):
+        return None
     if not box:
         fallback = direct or (thread_url(person) if person.key.startswith("id:") else None)
         if not fallback:
@@ -2339,12 +2359,16 @@ def open_composer(page, person, pin_callback=None):
     close_chat(page)
     open_profile(page, person)
     box = open_chat(page, person, pin_callback=pin_callback)
+    if not box and account_restricted(page):
+        return None, "Facebook просить підтвердити особу («Подтвердить личность») — розсилку зупинено для безпеки акаунта"
     if not box:
         print("  повертаюсь на сторінку людини")
         goto_page(page, canonical_profile_url(person), timeout=45000)
         time.sleep(0.6)
         box = open_chat(page, person, pin_callback=pin_callback)
     if not box:
+        if account_restricted(page):
+            return None, "Facebook просить підтвердити особу («Подтвердить личность») — розсилку зупинено для безпеки акаунта"
         if chat_locked(page):
             return None, "чат недоступний, людина ще не заходила в Messenger"
         return None, "поле вводу не з'явилось"
@@ -2606,6 +2630,7 @@ def run_birthday_job(
 
             sent_count = 0
             failed_count = 0
+            restricted_error = ""
             for idx, person in enumerate(pending, start=1):
                 notify(
                     f"✍️ Вітаю {idx}/{len(pending)}: {person.name} "
@@ -2647,11 +2672,16 @@ def run_birthday_job(
                             screenshot_path=shot_path,
                         )
                     )
+                    if "підтвердити особу" in (reason or "").lower():
+                        restricted_error = reason
+                        notify("⛔ Facebook попросив підтвердити особу — зупиняю розсилку для безпеки акаунта!")
+                        break
                 if idx < len(pending):
-                    time.sleep(random.randint(3, 5))
+                    time.sleep(random.randint(6, 11))
 
             return BotRunReport(
-                ok=True,
+                ok=not bool(restricted_error),
+                error=restricted_error,
                 total_found=total_found,
                 already_sent_count=already_sent_count,
                 sent_count=sent_count,
@@ -3095,6 +3125,9 @@ def check_names():
         fails += 1
     if is_locked_banner("Лєно, з твоїм днем"):
         print("FAIL привітання прийняте за заблокований чат")
+        fails += 1
+    if not is_restricted_banner("Подтвердить личность, чтобы отправлять сообщения"):
+        print("FAIL не впізнав обмеження підтвердження особи")
         fails += 1
     if unique_match(["Андрій Литовченко"], "Андрій Литовченко") != "Андрій Литовченко":
         print("FAIL єдиний збіг у «Кому» відкинуто")
