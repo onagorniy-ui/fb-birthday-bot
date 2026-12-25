@@ -1217,7 +1217,6 @@ def launch_browser_context(playwright_instance):
     launch_kwargs = {
         "user_data_dir": PROFILE_DIR,
         "headless": False,
-        "locale": "uk-UA",
         "args": [
             "--disable-blink-features=AutomationControlled",
             "--no-first-run",
@@ -1227,7 +1226,6 @@ def launch_browser_context(playwright_instance):
             "--disable-gpu",
             "--disable-extensions",
             "--mute-audio",
-            "--renderer-process-limit=2",
             "--window-size=1280,900",
         ],
         "ignore_default_args": ["--enable-automation"],
@@ -1245,15 +1243,13 @@ def launch_browser_context(playwright_instance):
         except Exception:
             print("Channel chromium не знайдено, запускаю стандартний Chromium Playwright...")
             ctx = playwright_instance.chromium.launch_persistent_context(**launch_kwargs)
-    try:
-        ctx.route("**/*", _block_heavy_media)
-    except Exception:
-        pass
+    # Блокування картинок через ctx.route вимкнено: на слабкій VM воно гальмувало/вішало Facebook.
     return ctx
 
 
 def safe_goto(page, url, wait_selector='[role="main"], [contenteditable="true"], input[name="email"]', timeout=30000):
     """Перехід без зависання на BigPipe domcontentloaded у Facebook під навантаженням."""
+    print(f"  відкриваю: {url[:80]}", flush=True)
     page.goto(url, wait_until="commit", timeout=timeout)
     if wait_selector:
         try:
@@ -2415,9 +2411,15 @@ def run_birthday_job(
                     duration_sec=int(time.time() - started),
                 )
 
+            print(f"  сторінка іменинників: {page.url[:90]}", flush=True)
             try:
                 people = collect_people(page)
             except Exception as exc:
+                try:
+                    os.makedirs(FAIL_DIR, exist_ok=True)
+                    page.screenshot(path=os.path.join(FAIL_DIR, "birthdays_page.png"))
+                except Exception:
+                    pass
                 return BotRunReport(
                     ok=False,
                     error=f"Не бачу список іменинників на сьогодні: {exc}",
