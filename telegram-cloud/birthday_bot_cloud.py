@@ -1200,17 +1200,6 @@ def cleanup_chrome_locks(profile_dir=PROFILE_DIR):
                     warned = True
 
 
-def _block_heavy_media(route):
-    """Блокує важкі фото та відео Facebook на хмарній VM (економить ~700 МБ RAM і CPU)."""
-    try:
-        if route.request.resource_type in ("image", "media"):
-            route.abort()
-        else:
-            route.continue_()
-    except Exception:
-        pass
-
-
 def launch_browser_context(playwright_instance):
     """Запускає Chrome/Chromium під Ubuntu Linux + Xvfb (:99) з прапорцями для 1 ГБ RAM."""
     os.makedirs(PROFILE_DIR, exist_ok=True)
@@ -1231,32 +1220,18 @@ def launch_browser_context(playwright_instance):
         "ignore_default_args": ["--enable-automation"],
     }
     try:
-        ctx = playwright_instance.chromium.launch_persistent_context(
+        return playwright_instance.chromium.launch_persistent_context(
             channel="chrome", **launch_kwargs
         )
     except Exception:
         try:
             print("Google Chrome не знайдено, запускаю Chromium...")
-            ctx = playwright_instance.chromium.launch_persistent_context(
+            return playwright_instance.chromium.launch_persistent_context(
                 channel="chromium", **launch_kwargs
             )
         except Exception:
             print("Channel chromium не знайдено, запускаю стандартний Chromium Playwright...")
-            ctx = playwright_instance.chromium.launch_persistent_context(**launch_kwargs)
-    # Блокування картинок через ctx.route вимкнено: на слабкій VM воно гальмувало/вішало Facebook.
-    return ctx
-
-
-def safe_goto(page, url, wait_selector='[role="main"], [contenteditable="true"], input[name="email"]', timeout=30000):
-    """Перехід без зависання на BigPipe domcontentloaded у Facebook під навантаженням."""
-    print(f"  відкриваю: {url[:80]}", flush=True)
-    page.goto(url, wait_until="commit", timeout=timeout)
-    if wait_selector:
-        try:
-            page.wait_for_selector(wait_selector, timeout=15000)
-        except Exception:
-            pass
-    time.sleep(0.6)
+            return playwright_instance.chromium.launch_persistent_context(**launch_kwargs)
 
 
 def parse_profile(href):
@@ -1362,50 +1337,24 @@ def thread_url(person):
     return None
 
 
-MSG_BTN_RE = re.compile(
-    r"^(повідомлення|надіслати повідомлення|написати повідомлення|"
-    r"message|send message|написать|сообщение)$",
-    re.I,
-)
-
-
 def click_message_button(page):
-    """Клікає кнопку «Повідомлення» в тілі профілю (перевіряє всі видимі збіги, без 20с зависань)."""
+    # Рядок, не регулярка: у браузері прапорець i не розрізняє «П» і «п».
+    # exact, щоб не влучити в іконку Messenger.
     try:
         page.evaluate("window.scrollTo(0, 0)")
     except Exception:
         pass
-    for _ in range(8):
-        roots = []
-        try:
-            mains = page.locator('[role="main"]')
-            mcount = mains.count()
-            if mcount > 0:
-                roots.append(mains.nth(mcount - 1))
-        except Exception:
-            pass
-        roots.append(page)
-
-        for root in roots:
-            for role in ("button", "link"):
-                loc = root.get_by_role(role, name=MSG_BTN_RE)
+    for _ in range(5):
+        for role in ("button", "link"):
+            for name in ("Повідомлення", "Message", "Написать"):
+                loc = page.get_by_role(role, name=name, exact=True)
                 try:
-                    count = loc.count()
+                    if loc.count() > 0 and loc.first.is_visible():
+                        loc.first.click()
+                        return True
                 except Exception:
                     continue
-                for i in range(min(count, 6)):
-                    el = loc.nth(i)
-                    try:
-                        if not el.is_visible():
-                            continue
-                        try:
-                            el.click(timeout=2500)
-                        except Exception:
-                            el.evaluate("node => node.click()")
-                        return True
-                    except Exception:
-                        continue
-        time.sleep(0.5)
+        time.sleep(0.4)
     return False
 
 
@@ -1614,7 +1563,7 @@ def wait_composer(page, timeout=40, person=None, trust_widget=False, pin_callbac
         ):
             drift_returns += 1
             print("  повернувся в чат за id")
-            safe_goto(page, thread_url(person))
+            page.goto(thread_url(person), wait_until="domcontentloaded", timeout=45000)
             time.sleep(1)
             continue
         if person and ("/messages/new" in page.url or new_message_open(page)):
@@ -2152,10 +2101,16 @@ def open_profile(page, person):
         and first_clean not in UNSURE_FIRST
     )
     start_url = canonical_profile_url(person) if gender_known_from_name else about_url(person)
-    safe_goto(page, start_url)
+    page.goto(start_url, wait_until="domcontentloaded", timeout=25000)
+    try:
+        page.wait_for_selector('[role="main"]', timeout=8000)
+    except Exception:
+        pass
+    time.sleep(0.5)
     if not profile_url_matches(page.url, person):
         print("  відкрилась не та сторінка, повертаюсь")
-        safe_goto(page, canonical_profile_url(person))
+        page.goto(canonical_profile_url(person), wait_until="domcontentloaded", timeout=25000)
+        time.sleep(0.5)
     if not profile_url_matches(page.url, person):
         person.fb_gender, person.fb_gender_note = fallback_gender(person)
         print("  не зміг відкрити сторінку людини, визначаю стать за запасною логікою")
@@ -2212,8 +2167,8 @@ def open_chat(page, person, pin_callback=None):
         if not fallback:
             return None
         print("  відкриваю чат за посиланням")
-        safe_goto(page, fallback)
-        box = wait_composer(page, timeout=18, person=person, pin_callback=pin_callback)
+        page.goto(fallback, wait_until="domcontentloaded", timeout=45000)
+        box = wait_composer(page, timeout=15, person=person, pin_callback=pin_callback)
         if box and not chat_matches_person(page, person):
             print("  відкрився інший чат")
             return None
@@ -2226,7 +2181,8 @@ def open_composer(page, person, pin_callback=None):
     box = open_chat(page, person, pin_callback=pin_callback)
     if not box:
         print("  повертаюсь на сторінку людини")
-        safe_goto(page, canonical_profile_url(person))
+        page.goto(canonical_profile_url(person), wait_until="domcontentloaded", timeout=45000)
+        time.sleep(0.6)
         box = open_chat(page, person, pin_callback=pin_callback)
     if not box:
         if chat_locked(page):
@@ -2390,12 +2346,8 @@ def run_birthday_job(
         try:
             page = context.new_page()
             page.set_default_timeout(20000)
-            safe_goto(
-                page,
-                birthday_url,
-                wait_selector='[data-pagelet="CometBirthdaysToday"], input[name="email"]',
-                timeout=45000,
-            )
+            page.goto(birthday_url, wait_until="domcontentloaded", timeout=45000)
+            time.sleep(1.0)
             if needs_login(page):
                 os.makedirs(FAIL_DIR, exist_ok=True)
                 login_shot = os.path.join(FAIL_DIR, "login_required.png")
@@ -2411,15 +2363,9 @@ def run_birthday_job(
                     duration_sec=int(time.time() - started),
                 )
 
-            print(f"  сторінка іменинників: {page.url[:90]}", flush=True)
             try:
                 people = collect_people(page)
             except Exception as exc:
-                try:
-                    os.makedirs(FAIL_DIR, exist_ok=True)
-                    page.screenshot(path=os.path.join(FAIL_DIR, "birthdays_page.png"))
-                except Exception:
-                    pass
                 return BotRunReport(
                     ok=False,
                     error=f"Не бачу список іменинників на сьогодні: {exc}",
@@ -2500,14 +2446,6 @@ def run_birthday_job(
             sent_count = 0
             failed_count = 0
             for idx, person in enumerate(pending, start=1):
-                # Закриваємо попередню важку вкладку перед кожною новою людиною, щоб звільнити RAM на 1 ГБ VM
-                try:
-                    page.close()
-                except Exception:
-                    pass
-                page = context.new_page()
-                page.set_default_timeout(20000)
-
                 notify(
                     f"✍️ Вітаю {idx}/{len(pending)}: {person.name} "
                     f"({person.greeting.vocative})..."
