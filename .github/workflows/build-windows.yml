@@ -1,0 +1,88 @@
+name: Build Windows 11 EXE
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "windows/**"
+      - ".github/workflows/build-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "windows/requirements.txt"
+
+      - name: Install build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r windows/requirements.txt
+
+      - name: Run source self-check
+        shell: pwsh
+        run: |
+          python windows/birthday_bot_win.py --check
+
+      - name: Build single-file birthday_bot.exe
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --onefile --console --name birthday_bot --collect-all playwright windows/birthday_bot_win.py
+
+      - name: Prepare release folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path "release/FB_Birthday_Bot_Win11" -Force | Out-Null
+          Copy-Item "dist/birthday_bot.exe" -Destination "release/FB_Birthday_Bot_Win11/" -Force
+          Copy-Item "windows/greetings.txt" -Destination "release/FB_Birthday_Bot_Win11/" -Force
+          Copy-Item "windows/README_WIN.txt" -Destination "release/FB_Birthday_Bot_Win11/" -Force
+
+      - name: Smoke-test compiled birthday_bot.exe
+        shell: pwsh
+        run: |
+          .\release\FB_Birthday_Bot_Win11\birthday_bot.exe --check
+
+      - name: Package ZIP archive
+        shell: pwsh
+        run: |
+          Compress-Archive -Path release\FB_Birthday_Bot_Win11\* -DestinationPath FB_Birthday_Bot_Win11.zip -Force
+
+      - name: Upload Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FB_Birthday_Bot_Win11
+          path: FB_Birthday_Bot_Win11.zip
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: win-v4.${{ github.run_number }}
+          name: "FB Birthday Bot v4.${{ github.run_number }} (Windows 11 .exe)"
+          files: FB_Birthday_Bot_Win11.zip
+          make_latest: true
+          body: |
+            Автоматична збірка **FB Birthday Bot** для **Windows 11**.
+
+            ### Що всередині `FB_Birthday_Bot_Win11.zip`:
+            - `birthday_bot.exe` — готовий виконуваний файл (працює через системний Google Chrome або Microsoft Edge, Python не потрібен).
+            - `greetings.txt` — шаблони привітань із секціями `[ЧОЛОВІКИ]` та `[ЖІНКИ]`.
+            - `README_WIN.txt` — коротка покрокова інструкція українською.
+
+            ### Швидкий старт:
+            1. Завантажте та розпакуйте `FB_Birthday_Bot_Win11.zip` в одну папку (наприклад, на Робочий стіл).
+            2. За потреби відредагуйте привітання у файлі `greetings.txt` (секції `[ЧОЛОВІКИ]` та `[ЖІНКИ]`, зберігаючи тег `{name}`).
+            3. Запустіть `birthday_bot.exe` подвійним кліком. При першому запуску увійдіть у Facebook у вікні браузера й натисніть `Enter` у консолі бота.

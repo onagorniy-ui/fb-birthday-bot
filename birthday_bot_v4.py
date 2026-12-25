@@ -6,7 +6,10 @@
 Текст чоловічий чи жіночий береться зі статі в профілі Facebook.
 Якщо стать не вказана, йде чоловіче привітання.
 У чат Enter натискається лише після того, як текст прочитано з поля.
+Успіхом вважається лише повідомлення, яке вже видно у відкритій переписці.
 """
+
+from __future__ import annotations
 
 import json
 import os
@@ -361,8 +364,20 @@ GATE_RE = re.compile(
     r"продовжити|продолжить|\bcontinue\b|відкрити чат|open chat|почати чат",
     re.I,
 )
+LOCKED_RE = re.compile(
+    r"can.?t access this chat yet|не може отримати доступ до цього чату|"
+    r"ще не має доступу до цього чату|next logs into Messenger|"
+    r"коли .+ зайде в Messenger",
+    re.I,
+)
 PIN_RE = re.compile(r"PIN-код|пін-код|Enter your PIN|введіть PIN|введи PIN", re.I)
 SEARCH_RE = re.compile(r"пошук|search|шукати", re.I)
+TO_RE = re.compile(r"кому|^to\b|отримувач|recipient", re.I)
+SEND_RE = re.compile(
+    r"надіслати|відправити|^send$|press enter to send|enter, щоб надіслати",
+    re.I,
+)
+LIKE_RE = re.compile(r"вподобай|подобай|лайк|\blike\b|thumb", re.I)
 COMPOSER_SELECTORS = [
     'div[aria-label="Повідомлення"][contenteditable="true"]',
     'div[aria-label="Message"][contenteditable="true"]',
@@ -909,14 +924,27 @@ def parse_gender_from_about(text):
     return None
 
 
+def profile_url_matches(url, person):
+    """profile.php?id=...&sk=about Facebook відчиняє на залогіненому користувачі."""
+    hay = (url or "").lower()
+    if person.key.startswith("id:"):
+        return person.key[3:] in hay
+    if person.key.startswith("user:"):
+        return person.key.split(":", 1)[1].lower() in hay
+    return False
+
+
 def about_url(person):
     if person.key.startswith("id:"):
-        return (
-            "https://www.facebook.com/profile.php?id="
-            f"{person.key[3:]}&sk=about_contact_and_basic_info"
-        )
+        return f"https://www.facebook.com/profile.php?id={person.key[3:]}"
     username = person.profile_url.rstrip("/").split("/")[-1]
     return f"https://www.facebook.com/{username}/about_contact_and_basic_info"
+
+
+def canonical_profile_url(person):
+    if person.key.startswith("id:"):
+        return f"https://www.facebook.com/profile.php?id={person.key[3:]}"
+    return f"https://www.facebook.com/{person.key.split(':', 1)[1]}"
 
 
 def apply_gender_from_page(page, person):
@@ -1095,15 +1123,20 @@ def thread_url(person):
 def click_message_button(page):
     # Рядок, не регулярка: у браузері прапорець i не розрізняє «П» і «п».
     # exact, щоб не влучити в іконку Messenger.
+    try:
+        page.evaluate("window.scrollTo(0, 0)")
+    except Exception:
+        pass
     for _ in range(5):
-        for name in ("Повідомлення", "Message", "Написать"):
-            loc = page.get_by_role("button", name=name, exact=True)
-            try:
-                if loc.count() > 0 and loc.first.is_visible():
-                    loc.first.click()
-                    return True
-            except Exception:
-                continue
+        for role in ("button", "link"):
+            for name in ("Повідомлення", "Message", "Написать"):
+                loc = page.get_by_role(role, name=name, exact=True)
+                try:
+                    if loc.count() > 0 and loc.first.is_visible():
+                        loc.first.click()
+                        return True
+                except Exception:
+                    continue
         time.sleep(0.4)
     return False
 
@@ -1133,7 +1166,7 @@ def find_composer(page):
                             ],
                         )
                     )
-                    if SEARCH_RE.search(label or ""):
+                    if SEARCH_RE.search(label or "") or TO_RE.search(label or ""):
                         continue
                     box = el.bounding_box()
                     key = (
@@ -1180,6 +1213,22 @@ def click_gate(page):
     return False
 
 
+def is_locked_banner(text):
+    return bool(LOCKED_RE.search(text or ""))
+
+
+def chat_locked(page):
+    """Після «Продовжити» Facebook ховає поле, доки людина сама не відкриє Messenger."""
+    for frame in page.frames:
+        try:
+            loc = frame.get_by_text(LOCKED_RE)
+            if loc.count() > 0 and loc.first.is_visible():
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def pin_blocked(page):
     for frame in page.frames:
         try:
@@ -1191,18 +1240,58 @@ def pin_blocked(page):
     return False
 
 
-def wait_composer(page, timeout=40):
+def wait_composer(page, timeout=40, person=None, trust_widget=False):
     deadline = time.time() + timeout
     pin_announced = False
     e2ee_announced = False
+    picked_recipient = False
+    drift_returns = 0
+    gate_clicks = 0
     while time.time() < deadline:
         if "e2ee" in page.url and not e2ee_announced:
             print("  шифрований чат, чекаю поле")
             e2ee_announced = True
+        if (
+            person
+            and person.key.startswith("id:")
+            and "/messages/" in page.url
+            and person.key[3:] not in page.url
+            and drift_returns < 2
+        ):
+            drift_returns += 1
+            print("  повернувся в чат за id")
+            page.goto(thread_url(person), wait_until="domcontentloaded", timeout=45000)
+            time.sleep(1)
+            continue
+        if person and ("/messages/new" in page.url or new_message_open(page)):
+            if not picked_recipient:
+                picked_recipient = True
+                if not pick_recipient(page, person.name):
+                    return None
+                time.sleep(0.6)
+                page.keyboard.press("Escape")
+                time.sleep(0.4)
+            box = find_composer(page)
+            if box and option_matches(composer_label(box), person.name):
+                return box
+            return None
         box = find_composer(page)
-        if box:
+        if (
+            box
+            and person
+            and on_thread(page)
+            and not composer_ready(page, box, person, trust_widget)
+            and recipient_matches(page, person.name) == "mismatch"
+        ):
+            print("  відкрився інший чат")
+            return None
+        if box and (person is None or composer_ready(page, box, person, trust_widget)):
             return box
-        if click_gate(page):
+        if chat_locked(page):
+            print("  чат недоступний: людина ще не заходила в Messenger")
+            return None
+        if gate_clicks < 2 and click_gate(page):
+            gate_clicks += 1
             time.sleep(1)
             continue
         if pin_blocked(page) and not pin_announced:
@@ -1232,14 +1321,97 @@ def recipient_matches(page, display_name):
     return "mismatch"
 
 
+def squish(text):
+    text = (text or "").replace("\u200b", "").replace("\xa0", " ")
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def read_box(box):
-    raw = box.inner_text(timeout=2000) or ""
-    raw = raw.replace("\u200b", "").replace("\xa0", " ")
-    return re.sub(r"\s+", " ", raw).strip()
+    return squish(box.inner_text(timeout=2000) or "")
+
+
+def messages_match(composer_text, message):
+    """Поле ще тримає привітання, включно з зайвим переносом після Enter."""
+    left = squish(composer_text)
+    right = squish(message)
+    if not left or not right:
+        return False
+    return left == right or left.startswith(right)
+
+
+def outgoing_marker(text):
+    first = squish((text or "").split("\n")[0])
+    return re.sub(r"[\s!.,:;🥳🎉✨❤️😎🚀🦋]+$", "", first).strip()
+
+
+def delivery_confirmed(composer_text, message, chat_row_has_outgoing, on_thread=True):
+    """Успіх — рядок «Ви:» у списку чатів. Чернетка в полі ним не є."""
+    del on_thread
+    if messages_match(composer_text, message):
+        return False
+    return bool(chat_row_has_outgoing)
+
+
+def on_thread(page):
+    url = page.url or ""
+    if "/messages/new" in url:
+        return False
+    return "/messages/t/" in url or "/messages/e2ee/t/" in url
+
+
+def composer_label(box):
+    try:
+        return squish(
+            " ".join(
+                filter(
+                    None,
+                    [box.get_attribute("aria-label"), box.get_attribute("aria-placeholder")],
+                )
+            )
+        )
+    except Exception:
+        return ""
+
+
+def unique_match(texts, display_name):
+    """Одне повне збігання. Кілька людей з тим самим ім'ям — не вибираємо навмання."""
+    hits = [text for text in texts if option_matches(text, display_name)]
+    if len(hits) == 1:
+        return hits[0]
+    return None
+
+
+def composer_ready(page, box, person, trust_widget=False):
+    """Поле цієї людини. Віджет на її сторінці теж підходить, екран «Кому» — ні."""
+    if "/messages/new" in (page.url or ""):
+        return False
+    label = composer_label(box)
+    if re.search(r"коментар|comment", label, re.I):
+        return False
+    if option_matches(label, person.name):
+        return True
+    if trust_widget and profile_url_matches(page.url, person):
+        return bool(re.search(r"повідомлен|message|написать|напишіть|^aa$", label, re.I))
+    if not on_thread(page):
+        return False
+    if person.key.startswith("id:") and person.key[3:] not in (page.url or ""):
+        return False
+    surname = person.name.split()[-1]
+    return bool(surname) and conversation_has_marker(page, surname)
+
+
+def name_tokens(display_name):
+    return [part.lower() for part in display_name.split() if len(part) > 2]
+
+
+def option_matches(text, display_name):
+    hay = squish(text).lower()
+    tokens = name_tokens(display_name)
+    return bool(tokens) and all(token in hay for token in tokens)
 
 
 def put_text(page, box, text):
-    expected = re.sub(r"\s+", " ", text).strip()
+    expected = squish(text)
 
     def matches():
         try:
@@ -1300,6 +1472,307 @@ def shot(page, person):
         pass
 
 
+def thread_link_from_profile(page):
+    """Лише посилання в тілі профілю. Чат у бічній панелі належить попередній людині."""
+    try:
+        return page.evaluate(
+            """() => {
+                const root = document.querySelector('[role="main"]');
+                if (!root) return null;
+                const anchors = root.querySelectorAll('a[href*="/messages/t/"]');
+                for (const a of anchors) {
+                    const href = a.href || "";
+                    if (/\\/messages\\/t\\/\\d+/.test(href)) return href.split("?")[0];
+                }
+                return null;
+            }"""
+        )
+    except Exception:
+        return None
+
+
+def new_message_open(page):
+    if "/messages/new" in page.url:
+        return True
+    for frame in page.frames:
+        try:
+            loc = frame.get_by_text(re.compile(r"^Кому:?$|^To:?$"))
+            count = loc.count()
+        except Exception:
+            continue
+        for i in range(min(count, 5)):
+            el = loc.nth(i)
+            try:
+                if not el.is_visible():
+                    continue
+                box = el.bounding_box()
+                if box and box["x"] > 280 and box["y"] < 420:
+                    return True
+            except Exception:
+                continue
+    return False
+
+
+def pick_recipient(page, display_name):
+    print(f"  обираю в полі «Кому»: {display_name}")
+    field = None
+    for frame in page.frames:
+        for role in ("combobox", "textbox"):
+            loc = frame.get_by_role(role, name=re.compile(r"Кому|^To", re.I))
+            try:
+                if loc.count() > 0 and loc.first.is_visible():
+                    field = loc.first
+                    break
+            except Exception:
+                continue
+        if field:
+            break
+    try:
+        if field:
+            field.click()
+        page.keyboard.type(display_name, delay=20)
+    except Exception:
+        print("  не зміг ввести ім'я в «Кому»")
+        return False
+    time.sleep(1.4)
+    visible = []
+    for frame in page.frames:
+        options = frame.get_by_role("option")
+        try:
+            count = options.count()
+        except Exception:
+            count = 0
+        for i in range(min(count, 8)):
+            opt = options.nth(i)
+            try:
+                if opt.is_visible():
+                    visible.append((opt, opt.inner_text() or ""))
+            except Exception:
+                continue
+    chosen = unique_match([text for _, text in visible], display_name)
+    if chosen is None and len([text for _, text in visible if option_matches(text, display_name)]) > 1:
+        print("  кілька людей з таким ім'ям, зі списку не вибираю")
+        return False
+    for opt, text in visible:
+        if text == chosen:
+            try:
+                opt.click()
+                print("  обрав людину зі списку")
+                return True
+            except Exception:
+                continue
+    print("  не знайшов людину в полі «Кому»")
+    return False
+
+
+def conversation_has_marker(page, marker):
+    if not marker:
+        return False
+    script = """(marker) => {
+        const width = window.innerWidth || 1200;
+        const minX = width * 0.36;
+        const parts = [];
+        for (const el of document.querySelectorAll("div, span, p")) {
+            if (el.closest('[contenteditable="true"]')) continue;
+            const r = el.getBoundingClientRect();
+            if (r.left < minX || r.width < 2 || r.height < 2) continue;
+            if (r.bottom < 0 || r.top > (window.innerHeight || 800)) continue;
+            const own = Array.from(el.childNodes)
+                .filter((node) => node.nodeType === 3)
+                .map((node) => node.textContent || "")
+                .join(" ")
+                .replace(/\\s+/g, " ")
+                .trim();
+            if (own) parts.push(own);
+        }
+        return parts.join(" ").includes(marker);
+    }"""
+    for frame in page.frames:
+        try:
+            if frame.evaluate(script, marker):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def is_send_button(label):
+    if not label or LIKE_RE.search(label):
+        return False
+    return bool(SEND_RE.search(label))
+
+
+def click_send_button(page, box, text):
+    try:
+        if not messages_match(read_box(box), text):
+            return False
+    except Exception:
+        return False
+    best = None
+    best_y = -1
+    for frame in page.frames:
+        buttons = frame.get_by_role("button")
+        try:
+            count = buttons.count()
+        except Exception:
+            continue
+        for i in range(min(count, 50)):
+            btn = buttons.nth(i)
+            try:
+                if not btn.is_visible():
+                    continue
+                label = " ".join(
+                    filter(None, [btn.get_attribute("aria-label"), btn.inner_text()])
+                )
+                if not is_send_button(label):
+                    continue
+                bounds = btn.bounding_box()
+                if not bounds or bounds["y"] < best_y:
+                    continue
+                best = btn
+                best_y = bounds["y"]
+            except Exception:
+                continue
+    if not best:
+        return False
+    best.click()
+    print("  натиснув «Надіслати»")
+    return True
+
+
+def close_chat(page):
+    closed = False
+    for _ in range(4):
+        button = None
+        for frame in page.frames:
+            buttons = frame.get_by_role(
+                "button", name=re.compile(r"закрити чат|close chat", re.I)
+            )
+            try:
+                count = buttons.count()
+            except Exception:
+                continue
+            for i in range(min(count, 6)):
+                btn = buttons.nth(i)
+                try:
+                    if btn.is_visible():
+                        button = btn
+                        break
+                except Exception:
+                    continue
+            if button:
+                break
+        if not button:
+            break
+        try:
+            button.click()
+            closed = True
+            time.sleep(0.3)
+        except Exception:
+            break
+    if closed:
+        print("  закрив чат")
+
+
+def sidebar_has_outgoing(page, display_name, marker):
+    surname = (display_name or "").split()[-1]
+    if not surname or not marker:
+        return False
+    script = """([surname, marker]) => {
+        const maxX = (window.innerWidth || 1200) * 0.45;
+        for (const el of document.querySelectorAll("a, div, [role='row'], [role='link']")) {
+            const r = el.getBoundingClientRect();
+            if (r.width < 80 || r.height < 40 || r.height > 140) continue;
+            if (r.left > 30 || r.right > maxX) continue;
+            const text = (el.innerText || "").replace(/\\s+/g, " ").trim();
+            if (!text || text.length > 280) continue;
+            if (text.includes(surname) && text.includes("Ви:") && text.includes(marker)) return true;
+        }
+        return false;
+    }"""
+    for frame in page.frames:
+        try:
+            if frame.evaluate(script, [surname, marker]):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def wait_delivered(page, box, text, person, timeout):
+    marker = outgoing_marker(text)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            current = read_box(box)
+        except Exception:
+            current = ""
+        if delivery_confirmed(
+            current,
+            text,
+            sidebar_has_outgoing(page, person.name, marker) or bubble_has_marker(page, marker),
+            on_thread(page),
+        ):
+            return True
+        time.sleep(0.4)
+    return False
+
+
+def bubble_has_marker(page, marker):
+    """Текст уже в бульбашці чату, включно з віджетом, а не в полі вводу."""
+    if not marker:
+        return False
+    script = """(marker) => {
+        for (const el of document.querySelectorAll("div, span")) {
+            if (el.closest('[contenteditable="true"]')) continue;
+            const text = (el.innerText || "").replace(/\\s+/g, " ").trim();
+            if (!text || text.length > 500 || !text.includes(marker)) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 8 || r.height < 8 || r.height > 420) continue;
+            return true;
+        }
+        return false;
+    }"""
+    for frame in page.frames:
+        try:
+            if frame.evaluate(script, marker):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def push_send(page, box, text, person):
+    try:
+        box.click()
+        time.sleep(0.2)
+        box.press("Enter")
+    except Exception:
+        pass
+    if wait_delivered(page, box, text, person, timeout=5):
+        return True
+    if click_send_button(page, box, text) and wait_delivered(page, box, text, person, timeout=8):
+        return True
+    return False
+
+
+def replace_with_typing(page, box, text):
+    try:
+        box.click()
+        page.keyboard.press("Meta+A")
+        page.keyboard.press("Backspace")
+        time.sleep(0.2)
+        lines = text.split("\n")
+        for i, line in enumerate(lines):
+            page.keyboard.type(line, delay=6)
+            if i != len(lines) - 1:
+                page.keyboard.press("Shift+Enter")
+        time.sleep(0.3)
+        return read_box(box) == squish(text)
+    except Exception:
+        return False
+
+
 def open_profile(page, person):
     print("  відкриваю профіль")
     page.goto(about_url(person), wait_until="domcontentloaded", timeout=45000)
@@ -1308,14 +1781,29 @@ def open_profile(page, person):
     except Exception:
         pass
     time.sleep(0.6)
+    if not profile_url_matches(page.url, person):
+        print("  відкрилась не та сторінка, повертаюсь")
+        page.goto(canonical_profile_url(person), wait_until="domcontentloaded", timeout=45000)
+        time.sleep(0.6)
+    if not profile_url_matches(page.url, person):
+        person.fb_gender, person.fb_gender_note = "male", "не вказана"
+        print("  не зміг відкрити сторінку людини, стать лишаю чоловічою")
+        print(f"  {gender_source_label(person)}")
+        return
     apply_gender_from_page(page, person)
     if person.fb_gender_note != "з профілю":
-        for label in ("Особиста інформація", "Про себе", "Contact and basic info"):
+        for label in ("Інформація", "About", "Особиста інформація", "Про себе", "Contact and basic info"):
+            if not profile_url_matches(page.url, person):
+                break
             link = page.get_by_role("tab", name=label, exact=True)
             try:
                 if link.count() > 0 and link.first.is_visible():
                     link.first.click()
                     time.sleep(0.8)
+                    if not profile_url_matches(page.url, person):
+                        person.fb_gender, person.fb_gender_note = "male", "не вказана"
+                        print("  вкладка відкрила іншу сторінку, стать з неї не беру")
+                        break
                     apply_gender_from_page(page, person)
                     if person.fb_gender_note == "з профілю":
                         break
@@ -1324,20 +1812,53 @@ def open_profile(page, person):
     print(f"  {gender_source_label(person)}")
 
 
-def open_composer(page, person):
-    open_profile(page, person)
+def chat_matches_person(page, person):
+    if profile_url_matches(page.url, person):
+        return True
+    if option_matches(page.title() or "", person.name):
+        return True
+    surname = person.name.split()[-1]
+    if surname and conversation_has_marker(page, surname):
+        return True
+    return recipient_matches(page, person.name) == "ok"
+
+
+def open_chat(page, person):
+    direct = thread_link_from_profile(page)
+    if person.key.startswith("id:") and direct and person.key[3:] not in direct:
+        direct = None
     box = None
     if click_message_button(page):
         print("  відкриваю чат")
-        box = wait_composer(page, timeout=12)
+        box = wait_composer(page, timeout=12, person=person, trust_widget=True)
+    if box and not chat_matches_person(page, person):
+        print("  відкрився інший чат")
+        box = None
     if not box:
-        fallback = thread_url(person)
+        fallback = direct or thread_url(person)
         if not fallback:
-            return None, "немає кнопки «Повідомлення»"
+            return None
         print("  відкриваю чат за посиланням")
         page.goto(fallback, wait_until="domcontentloaded", timeout=45000)
-        box = wait_composer(page, timeout=25)
+        box = wait_composer(page, timeout=15, person=person)
+        if box and not chat_matches_person(page, person):
+            print("  відкрився інший чат")
+            return None
+    return box
+
+
+def open_composer(page, person):
+    close_chat(page)
+    open_profile(page, person)
+    box = open_chat(page, person)
     if not box:
+        print("  повертаюсь на сторінку людини")
+        page.goto(canonical_profile_url(person), wait_until="domcontentloaded", timeout=45000)
+        time.sleep(0.6)
+        box = open_chat(page, person)
+    if not box:
+        if chat_locked(page):
+            return None, "чат недоступний, людина ще не заходила в Messenger"
         return None, "поле вводу не з'явилось"
     match = recipient_matches(page, person.name)
     if match == "mismatch":
@@ -1363,15 +1884,27 @@ def send_one(page, person, dry_run=False):
             print("  FAIL: текст не ліг у поле, Enter не тисну")
             shot(page, person)
             return False
-        box.click()
-        time.sleep(0.2)
-        box.press("Enter")
-        print("  надіслано")
-        return True
+        if push_send(page, box, text, person):
+            print("  підтверджено в чаті")
+            return True
+        try:
+            still_there = messages_match(read_box(box), text)
+        except Exception:
+            still_there = False
+        if still_there:
+            print("  текст лишився в полі, набираю ще раз")
+            if replace_with_typing(page, box, text) and push_send(page, box, text, person):
+                print("  підтверджено в чаті")
+                return True
+        print("  FAIL: у відкритому чаті цього повідомлення немає")
+        shot(page, person)
+        return False
     except Exception as exc:
         print("  FAIL:", exc)
         shot(page, person)
         return False
+    finally:
+        close_chat(page)
 
 
 def gender_word(gender):
@@ -1411,7 +1944,12 @@ def show_plan(sendable, skipped):
 
 
 def main(dry_run=False):
-    from playwright.sync_api import sync_playwright
+    try:
+        from playwright.sync_api import sync_playwright
+    except ModuleNotFoundError:
+        print("Playwright стоїть у venv, а цей python його не бачить.")
+        print("Запусти з папки бота: ./venv/bin/python birthday_bot_v4.py")
+        return
 
     cleanup_chrome_locks()
     overrides = load_overrides()
@@ -1617,6 +2155,90 @@ def check_names():
             print(f"FAIL url {href}: {got} != {key}")
             fails += 1
 
+    dasha = Person(
+        name="Даша Панченко",
+        first="Даша",
+        profile_url="https://www.facebook.com/profile.php?id=100022766205271",
+        key="id:100022766205271",
+    )
+    if "sk=" in about_url(dasha) or "100022766205271" not in about_url(dasha):
+        print("FAIL about id веде на вкладку залогіненого")
+        fails += 1
+    if profile_url_matches("https://www.facebook.com/O.Nagorniy/directory_personal_details", dasha):
+        print("FAIL моя сторінка збіглась із Дашею")
+        fails += 1
+    if not profile_url_matches("https://www.facebook.com/profile.php?id=100022766205271", dasha):
+        print("FAIL чистий id Даші не збігся")
+        fails += 1
+    nastya = Person(
+        name="Настя Рейн",
+        first="Настя",
+        profile_url="https://www.facebook.com/NansyRein",
+        key="user:nansyrein",
+    )
+    if not profile_url_matches("https://www.facebook.com/NansyRein/directory_contact_info", nastya):
+        print("FAIL сторінка Насті не збіглась")
+        fails += 1
+
+    held = "Настю, з твоїм днем! 🥳\nБажаю, щоб цей рік був про тебе"
+    if outgoing_marker(held) != "Настю, з твоїм днем":
+        print("FAIL маркер Анастасії", outgoing_marker(held))
+        fails += 1
+    dasha_text = "Дашо, з твоїм днем 🥳\nБажаю, щоб цей рік приніс більше хороших людей"
+    if outgoing_marker(dasha_text) != "Дашо, з твоїм днем":
+        print("FAIL маркер Даші", outgoing_marker(dasha_text))
+        fails += 1
+    if delivery_confirmed(held, held, True):
+        print("FAIL текст ще в полі, а відправка вже підтверджена")
+        fails += 1
+    if delivery_confirmed(held + "\n", held, True):
+        print("FAIL зайвий перенос після Enter прийнято за відправку")
+        fails += 1
+    if delivery_confirmed("", held, False):
+        print("FAIL порожнє поле без рядка в списку чатів")
+        fails += 1
+    if not delivery_confirmed("Aa", held, True):
+        print("FAIL очищене поле і рядок у списку чатів")
+        fails += 1
+    if not delivery_confirmed("Aa", held, True, on_thread=False):
+        print("FAIL рядок у списку чатів не підтвердив віджет")
+        fails += 1
+    namesakes = [
+        "Андрій Литовченко\nandrijlitovcenko",
+        "Андрій Литовченко\nЖиве у Київ",
+        "Андрій Литовченко\nНавчався у КНУТД",
+    ]
+    if unique_match(namesakes, "Андрій Литовченко") is not None:
+        print("FAIL кілька Андріїв прийнято за одну людину")
+        fails += 1
+    if not is_locked_banner("Andrew can't access this chat yet"):
+        print("FAIL не впізнав заблокований чат")
+        fails += 1
+    if not is_locked_banner("Irina can't access this chat yet. You'll be able to send messages when Irina next logs into Messenger."):
+        print("FAIL не впізнав чат Ірини")
+        fails += 1
+    if is_locked_banner("Лєно, з твоїм днем"):
+        print("FAIL привітання прийняте за заблокований чат")
+        fails += 1
+    if unique_match(["Андрій Литовченко"], "Андрій Литовченко") != "Андрій Литовченко":
+        print("FAIL єдиний збіг у «Кому» відкинуто")
+        fails += 1
+    if is_send_button("Надіслати вподобайку") or is_send_button("Send a like"):
+        print("FAIL лайк прийнято за кнопку відправки")
+        fails += 1
+    if not is_send_button("Надіслати"):
+        print("FAIL кнопка «Надіслати» відкинута")
+        fails += 1
+    if option_matches("Даша", "Даша Панченко"):
+        print("FAIL у «Кому» вистачило самого імені")
+        fails += 1
+    if not option_matches("Даша Панченко", "Даша Панченко"):
+        print("FAIL повне ім'я не збіглось у «Кому»")
+        fails += 1
+    if not option_matches("Анастасія Терещук", "Анастасія Терещук"):
+        print("FAIL Анастасія не збіглась у «Кому»")
+        fails += 1
+
     if good_display_name("Написати повідомлення"):
         print("FAIL кнопка пройшла як ім'я")
         fails += 1
@@ -1634,4 +2256,14 @@ def check_names():
 if __name__ == "__main__":
     if "--check" in sys.argv:
         raise SystemExit(check_names())
-    main(dry_run="--dry-run" in sys.argv)
+    try:
+        main(dry_run="--dry-run" in sys.argv)
+    except FileNotFoundError as exc:
+        if "driver/node" not in str(exc):
+            raise
+        print("У цьому venv немає драйвера Playwright: файл node зник.")
+        print("Зараз python — це /Users/oleg/venv, він пошкоджений і належить root.")
+        print("З папки бота перемкни середовище:")
+        print("  deactivate")
+        print("  source venv/bin/activate")
+        print("  python3 birthday_bot_v4.py")

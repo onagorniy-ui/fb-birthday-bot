@@ -1,9 +1,21 @@
-# Ignore everything
+# Ігнорувати все за замовчуванням (захист fb_profile, cookies та сесій)
 *
 
-# Except the birthday scripts
+# Основні файли в корені (macOS версія та документація)
+!.gitignore
+!README.md
 !birthday_bot_v3.py
 !birthday_bot_v4.py
 
-# And this .gitignore itself
-!.gitignore
+# Версія для Windows 11
+!windows/
+!windows/birthday_bot_win.py
+!windows/greetings.txt
+!windows/requirements.txt
+!windows/build_windows.bat
+!windows/README_WIN.txt
+
+# Автоматична збірка .exe через GitHub Actions
+!.github/
+!.github/workflows/
+!.github/workflows/build-windows.yml
