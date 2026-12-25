@@ -1097,8 +1097,12 @@ def canonical_profile_url(person):
 
 def apply_gender_from_page(page, person):
     """Читає стать з уже відкритої сторінки профілю. Якщо поля немає — чоловіче."""
+    text = ""
     try:
-        text = page.locator('[role="main"]').inner_text(timeout=5000)
+        mains = page.locator('[role="main"]')
+        count = mains.count()
+        if count > 0:
+            text = mains.nth(count - 1).inner_text(timeout=3000)
     except Exception:
         text = ""
     found = parse_gender_from_about(text)
@@ -1188,6 +1192,9 @@ def launch_browser_context(playwright_instance):
             "--no-default-browser-check",
             "--disable-default-apps",
             "--disable-dev-shm-usage",
+            "--disable-gpu",
+            "--disable-extensions",
+            "--mute-audio",
             "--window-size=1280,900",
         ],
         "ignore_default_args": ["--enable-automation"],
@@ -2067,16 +2074,16 @@ def replace_with_typing(page, box, text):
 
 def open_profile(page, person):
     print("  відкриваю профіль")
-    page.goto(about_url(person), wait_until="domcontentloaded", timeout=45000)
+    page.goto(about_url(person), wait_until="domcontentloaded", timeout=25000)
     try:
-        page.wait_for_selector('[role="main"]', timeout=20000)
+        page.wait_for_selector('[role="main"]', timeout=8000)
     except Exception:
         pass
-    time.sleep(0.6)
+    time.sleep(0.5)
     if not profile_url_matches(page.url, person):
         print("  відкрилась не та сторінка, повертаюсь")
-        page.goto(canonical_profile_url(person), wait_until="domcontentloaded", timeout=45000)
-        time.sleep(0.6)
+        page.goto(canonical_profile_url(person), wait_until="domcontentloaded", timeout=25000)
+        time.sleep(0.5)
     if not profile_url_matches(page.url, person):
         person.fb_gender, person.fb_gender_note = "male", "не вказана"
         print("  не зміг відкрити сторінку людини, стать лишаю чоловічою")
@@ -2090,8 +2097,8 @@ def open_profile(page, person):
             link = page.get_by_role("tab", name=label, exact=True)
             try:
                 if link.count() > 0 and link.first.is_visible():
-                    link.first.click()
-                    time.sleep(0.8)
+                    link.first.click(timeout=3000)
+                    time.sleep(0.6)
                     if not profile_url_matches(page.url, person):
                         person.fb_gender, person.fb_gender_note = "male", "не вказана"
                         print("  вкладка відкрила іншу сторінку, стать з неї не беру")
@@ -2311,8 +2318,8 @@ def run_birthday_job(
         try:
             page = context.new_page()
             page.set_default_timeout(20000)
-            page.goto("https://www.facebook.com", wait_until="domcontentloaded")
-            time.sleep(1.5)
+            page.goto(birthday_url, wait_until="domcontentloaded", timeout=45000)
+            time.sleep(1.0)
             if needs_login(page):
                 os.makedirs(FAIL_DIR, exist_ok=True)
                 login_shot = os.path.join(FAIL_DIR, "login_required.png")
@@ -2328,7 +2335,6 @@ def run_birthday_job(
                     duration_sec=int(time.time() - started),
                 )
 
-            page.goto(birthday_url, wait_until="domcontentloaded", timeout=45000)
             try:
                 people = collect_people(page)
             except Exception as exc:
@@ -2385,18 +2391,14 @@ def run_birthday_job(
                 )
 
             if dry_run:
-                for idx, person in enumerate(pending, start=1):
-                    notify(f"👀 Перевіряю профіль {idx}/{len(pending)}: {person.name}...")
-                    try:
-                        open_profile(page, person)
-                    except Exception:
-                        person.fb_gender, person.fb_gender_note = "male", "не вказана"
+                # Як у v4 show_plan: беремо весь список одразу зі сторінки іменинників без обходу профілів
+                for person in pending:
                     results.append(
                         PersonResult(
                             name=person.name,
                             vocative=person.greeting.vocative,
-                            gender=person.fb_gender,
-                            gender_note=person.fb_gender_note,
+                            gender=person.greeting.gender,
+                            gender_note=person.greeting.how,
                             how=person.greeting.how,
                             confidence=person.greeting.confidence,
                             status="preview",
