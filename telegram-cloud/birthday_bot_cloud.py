@@ -1396,52 +1396,76 @@ def close_extra_pages(page):
         pass
 
 
+CLOSE_CHAT_CSS = (
+    '[aria-label*="Закрыть чат" i], '
+    '[aria-label*="Закрити чат" i], '
+    '[aria-label*="Close chat" i]'
+)
+
+
+def chat_widget_open(page) -> bool:
+    try:
+        loc = page.main_frame.locator(CLOSE_CHAT_CSS)
+        count = loc.count()
+        for i in range(min(count, 4)):
+            if loc.nth(i).is_visible():
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def goto_page(page, url, timeout=45000):
     """Відкриває URL у тій самій вкладці; якщо domcontentloaded затримався, але сторінка вже є — продовжує."""
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=timeout)
     except Exception:
         try:
-            if page.locator('[role="main"], [contenteditable="true"], input[name="email"]').count() > 0:
-                print("  сторінка вже відобразилась, продовжую без очікування фонових скриптів")
-                return
+            page.wait_for_selector(
+                '[role="main"], [contenteditable="true"], input[name="email"]',
+                timeout=12000,
+            )
+            print("  сторінка вже відобразилась, продовжую без очікування фонових скриптів")
+            return
         except Exception:
             pass
         raise
 
 
-def click_message_button(page):
+def click_message_button(page, attempts=6):
+    if chat_widget_open(page):
+        return True
     try:
         page.evaluate("window.scrollTo(0, 0)")
     except Exception:
         pass
-    for _ in range(8):
-        roots = []
+    for _ in range(attempts):
+        if chat_widget_open(page):
+            return True
+        root = page
         try:
             mains = page.locator('[role="main"]')
             mcount = mains.count()
             if mcount > 0:
-                roots.append(mains.nth(mcount - 1))
+                root = mains.nth(mcount - 1)
         except Exception:
             pass
-        roots.append(page)
 
-        for root in roots:
-            for role in ("button", "link"):
-                for name in MESSAGE_BUTTON_NAMES:
-                    loc = root.get_by_role(role, name=name, exact=True)
+        for role in ("button", "link"):
+            for name in MESSAGE_BUTTON_NAMES:
+                loc = root.get_by_role(role, name=name, exact=True)
+                try:
+                    count = loc.count()
+                except Exception:
+                    continue
+                for i in range(min(count, 6)):
+                    el = loc.nth(i)
                     try:
-                        count = loc.count()
+                        if el.is_visible():
+                            el.click(timeout=1800)
+                            return True
                     except Exception:
                         continue
-                    for i in range(min(count, 6)):
-                        el = loc.nth(i)
-                        try:
-                            if el.is_visible():
-                                el.click(timeout=4000)
-                                return True
-                        except Exception:
-                            continue
         time.sleep(0.5)
     return False
 
@@ -1453,7 +1477,7 @@ def main_frames(page):
 def find_composers(page):
     main = page.main_frame
     try:
-        has_any = main.evaluate("() => document.querySelectorAll('div[contenteditable=\"true\"]').length > 0")
+        has_any = main.evaluate("() => document.querySelectorAll('[contenteditable=\"true\"]').length > 0")
         if not has_any:
             return []
     except Exception:
@@ -1461,7 +1485,7 @@ def find_composers(page):
     labeled = []
     other = []
     seen = set()
-    loc = main.locator('div[contenteditable="true"]')
+    loc = main.locator('[contenteditable="true"]')
     try:
         count = loc.count()
     except Exception:
@@ -1757,7 +1781,9 @@ def wait_composer(page, timeout=32, person=None, trust_widget=False, pin_callbac
             and trust_widget
             and person is not None
             and profile_url_matches(page.url, person)
-            and ((reclicks_done == 0 and elapsed >= 5.0) or (reclicks_done == 1 and elapsed >= 12.0))
+            and reclicks_done == 0
+            and elapsed >= 8.0
+            and not chat_widget_open(page)
         ):
             reclicks_done += 1
             print("  повторний клік «Повідомлення» після довантаження профілю")
@@ -2274,7 +2300,7 @@ def open_profile(page, person):
         and first_clean not in UNSURE_FIRST
     )
     start_url = canonical_profile_url(person) if gender_known_from_name else about_url(person)
-    goto_page(page, start_url, timeout=45000)
+    goto_page(page, start_url, timeout=16000)
     try:
         page.wait_for_selector('[role="main"]', timeout=8000)
     except Exception:
@@ -2282,7 +2308,7 @@ def open_profile(page, person):
     time.sleep(1.5)
     if not profile_url_matches(page.url, person):
         print("  відкрилась не та сторінка, повертаюсь")
-        goto_page(page, canonical_profile_url(person), timeout=45000)
+        goto_page(page, canonical_profile_url(person), timeout=16000)
         time.sleep(1.5)
     if not profile_url_matches(page.url, person):
         person.fb_gender, person.fb_gender_note = fallback_gender(person)
@@ -2331,11 +2357,11 @@ def open_chat(page, person, pin_callback=None):
         print("  відкриваю чат")
         box = wait_composer(
             page,
-            timeout=32,
+            timeout=35,
             person=person,
             trust_widget=True,
             pin_callback=pin_callback,
-            reclick_fn=lambda: click_message_button(page),
+            reclick_fn=lambda: click_message_button(page, attempts=1),
         )
     if box and not chat_matches_person(page, person):
         print("  відкрився інший чат")
