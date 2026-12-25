@@ -22,6 +22,12 @@ echo "============================================================"
 # Часовий пояс України (щоб дати іменинників завжди збігалися з Києвом, навіть на VM у США)
 sudo timedatectl set-timezone Europe/Kyiv || true
 
+# Фіксуємо NOPASSWD sudo для поточного користувача (щоб Google Cloud Browser SSH не забирав sudo після закінчення 5-хв тимчасового ключа)
+if [ ! -f "/etc/sudoers.d/99-$CURRENT_USER" ]; then
+    echo "$CURRENT_USER ALL=(ALL:ALL) NOPASSWD: ALL" | sudo tee "/etc/sudoers.d/99-$CURRENT_USER" >/dev/null
+    sudo chmod 440 "/etc/sudoers.d/99-$CURRENT_USER"
+fi
+
 # 1. Налаштування 3 ГБ Swap на SSD (/swapfile)
 echo "[1/6] Перевірка та налаштування 3 ГБ Swap (/swapfile)..."
 if swapon --show=NAME --noheadings | grep -qx "/swapfile"; then
@@ -51,7 +57,7 @@ fi
 # 2. Системні пакети та шрифти (зокрема кирилиця та емодзі)
 echo "[2/6] Встановлення системних пакетів і шрифтів..."
 sudo apt-get update
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y \
     xvfb \
     x11vnc \
     novnc \
@@ -74,7 +80,7 @@ if command -v google-chrome-stable >/dev/null 2>&1; then
 else
     CHROME_DEB="/tmp/google-chrome-stable_current_amd64.deb"
     wget -q -O "$CHROME_DEB" "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
-    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$CHROME_DEB"
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "$CHROME_DEB"
     rm -f "$CHROME_DEB"
     echo "  -> Google Chrome Stable встановлено."
 fi
