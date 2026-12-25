@@ -19,6 +19,9 @@ echo "============================================================"
 echo "  Налаштування FB Birthday Bot (Ubuntu 22.04 / 24.04 LTS)"
 echo "============================================================"
 
+# Часовий пояс України (щоб дати іменинників завжди збігалися з Києвом, навіть на VM у США)
+sudo timedatectl set-timezone Europe/Kyiv || true
+
 # 1. Налаштування 3 ГБ Swap на SSD (/swapfile)
 echo "[1/6] Перевірка та налаштування 3 ГБ Swap (/swapfile)..."
 if swapon --show=NAME --noheadings | grep -qx "/swapfile"; then
