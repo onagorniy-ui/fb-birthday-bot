@@ -496,6 +496,7 @@ SEND_RE = re.compile(
     re.I,
 )
 LIKE_RE = re.compile(r"вподобай|подобай|лайк|нравится|\blike\b|thumb", re.I)
+SENDING_STATUS_RE = re.compile(r"\b(надсилання|отправка|sending)\b", re.I)
 COMPOSER_SELECTORS = [
     'div[aria-label="Повідомлення"][contenteditable="true"]',
     'div[aria-label="Сообщение"][contenteditable="true"]',
@@ -1184,6 +1185,7 @@ def launch_browser_context(playwright_instance):
     launch_kwargs = {
         "user_data_dir": PROFILE_DIR,
         "headless": False,
+        "chromium_sandbox": True,
         "args": [
             "--disable-blink-features=AutomationControlled",
             "--no-first-run",
@@ -1196,11 +1198,25 @@ def launch_browser_context(playwright_instance):
         return playwright_instance.chromium.launch_persistent_context(
             channel="chrome", **launch_kwargs
         )
-    except Exception:
-        print("Google Chrome не знайдено, запускаю Microsoft Edge...")
-        return playwright_instance.chromium.launch_persistent_context(
-            channel="msedge", **launch_kwargs
+    except Exception as exc:
+        err_low = str(exc).lower()
+        chrome_missing = (
+            "is not found" in err_low
+            or "executable doesn't exist" in err_low
+            or "cannot find" in err_low
+            or "no such file" in err_low
         )
+        if chrome_missing:
+            print("Google Chrome не знайдено, запускаю Microsoft Edge...")
+            return playwright_instance.chromium.launch_persistent_context(
+                channel="msedge", **launch_kwargs
+            )
+        raise RuntimeError(
+            "Не вдалося відкрити Google Chrome: профіль fb_profile, ймовірно, "
+            "зайнятий іншим вікном або фоновим Chrome біля годинника. "
+            "Закрийте Chrome повністю (або виконайте taskkill /F /IM chrome.exe) "
+            "і запустіть програму знову."
+        ) from exc
 
 
 def parse_profile(href):
@@ -1348,6 +1364,11 @@ CLOSE_CHAT_CSS = (
     '[aria-label*="Закрыть чат" i], '
     '[aria-label*="Закрити чат" i], '
     '[aria-label*="Close chat" i]'
+)
+SENDING_STATUS_CSS = (
+    '[aria-label*="Надсилання" i], '
+    '[aria-label*="Отправка" i], '
+    '[aria-label*="Sending" i]'
 )
 
 
@@ -2101,6 +2122,57 @@ def bubble_has_marker(page, marker):
     return False
 
 
+def _has_sending_indicator(page):
+    """Перевіряє, чи видно індикатор надсилання в головному фреймі сторінки."""
+    frame = page.main_frame
+    try:
+        loc = frame.locator(SENDING_STATUS_CSS)
+        count = loc.count()
+        for i in range(min(count, 6)):
+            if loc.nth(i).is_visible():
+                return True
+    except Exception:
+        pass
+    try:
+        text = frame.evaluate(
+            """() => {
+                const width = window.innerWidth || 1200;
+                const minX = width * 0.36;
+                const parts = [];
+                for (const el of document.querySelectorAll("div, span")) {
+                    if (el.closest('[contenteditable="true"]')) continue;
+                    const r = el.getBoundingClientRect();
+                    if (r.left < minX || r.width < 2 || r.height < 2) continue;
+                    if (r.bottom < 0 || r.top > (window.innerHeight || 800)) continue;
+                    const own = Array.from(el.childNodes)
+                        .filter((node) => node.nodeType === 3)
+                        .map((node) => node.textContent || "")
+                        .join(" ")
+                        .replace(/\\s+/g, " ")
+                        .trim();
+                    if (own) parts.push(own);
+                }
+                return parts.join(" ");
+            }"""
+        )
+        if text and SENDING_STATUS_RE.search(text):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def wait_send_settled(page, min_wait=3.5, max_wait=10.0):
+    """Чекає завершення фонової E2EE-відправки перед закриттям чату."""
+    start = time.time()
+    time.sleep(min_wait)
+    deadline = start + max_wait
+    while time.time() < deadline:
+        if not _has_sending_indicator(page):
+            return
+        time.sleep(0.5)
+
+
 def push_send(page, box, text, person):
     try:
         box.click()
@@ -2264,7 +2336,9 @@ def send_one(page, person, dry_run=False, templates=None):
             print("  FAIL: текст не ліг у поле, Enter не тисну")
             shot(page, person)
             return False
+        time.sleep(0.4)
         if push_send(page, box, text, person):
+            wait_send_settled(page)
             print("  підтверджено в чаті")
             return True
         try:
@@ -2274,6 +2348,7 @@ def send_one(page, person, dry_run=False, templates=None):
         if still_there:
             print("  текст лишився в полі, набираю ще раз")
             if replace_with_typing(page, box, text) and push_send(page, box, text, person):
+                wait_send_settled(page)
                 print("  підтверджено в чаті")
                 return True
         print("  FAIL: у відкритому чаті цього повідомлення немає")
@@ -2288,10 +2363,6 @@ def send_one(page, person, dry_run=False, templates=None):
     finally:
         close_chat(page)
         close_extra_pages(page)
-        try:
-            page.goto("about:blank", timeout=5000)
-        except Exception:
-            pass
 
 
 def gender_word(gender):
@@ -2760,6 +2831,13 @@ def check_names():
         fails += 1
     if not good_display_name("Анастасія Халецька"):
         print("FAIL нормальне ім'я відсіяне")
+        fails += 1
+    for status_word in ("Отправка", "Надсилання", "Sending"):
+        if not SENDING_STATUS_RE.search(status_word):
+            print(f"FAIL SENDING_STATUS_RE не впізнав {status_word}")
+            fails += 1
+    if SENDING_STATUS_RE.search("Настю, з твоїм днем! Бажаю гарного дня"):
+        print("FAIL SENDING_STATUS_RE спрацював на звичайному тексті")
         fails += 1
 
     if fails:
