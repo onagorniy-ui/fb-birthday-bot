@@ -20,7 +20,7 @@ echo "  Налаштування FB Birthday Bot (Ubuntu 22.04 / 24.04 LTS)"
 echo "============================================================"
 
 # Часовий пояс України (щоб дати іменинників завжди збігалися з Києвом, навіть на VM у США)
-sudo timedatectl set-timezone Europe/Kyiv || true
+sudo timedatectl set-timezone Europe/Sofia || true
 
 # Фіксуємо NOPASSWD sudo для поточного користувача (щоб Google Cloud Browser SSH не забирав sudo після закінчення 5-хв тимчасового ключа)
 if [ ! -f "/etc/sudoers.d/99-$CURRENT_USER" ]; then

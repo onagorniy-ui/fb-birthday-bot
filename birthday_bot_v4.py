@@ -369,31 +369,34 @@ RESERVED_PATHS = {
 }
 
 BAD_LINK_TEXT = re.compile(
-    r"mutual|спільн|birthday|народжен|повідом|message|написат|see all|інші|others|wrote|story|історі",
+    r"mutual|спільн|общи|birthday|народжен|рождени|повідом|message|сообщен|написат|see all|інші|others|wrote|story|історі|истори",
     re.I,
 )
 GATE_RE = re.compile(
-    r"продовжити|продолжить|\bcontinue\b|відкрити чат|open chat|почати чат",
+    r"продовжити|продолжить|\bcontinue\b|відкрити чат|открыть чат|open chat|почати чат|начать чат",
     re.I,
 )
 LOCKED_RE = re.compile(
     r"can.?t access this chat yet|не може отримати доступ до цього чату|"
+    r"не может получить доступ к этому чату|"
     r"ще не має доступу до цього чату|next logs into Messenger|"
-    r"коли .+ зайде в Messenger",
+    r"коли .+ зайде в Messenger|когда .+ зайдет в Messenger",
     re.I,
 )
-PIN_RE = re.compile(r"PIN-код|пін-код|Enter your PIN|введіть PIN|введи PIN", re.I)
-SEARCH_RE = re.compile(r"пошук|search|шукати", re.I)
+PIN_RE = re.compile(r"PIN-код|пін-код|пин-код|Enter your PIN|введіть PIN|введи PIN|введите PIN", re.I)
+SEARCH_RE = re.compile(r"пошук|поиск|search|шукати|искать", re.I)
 TO_RE = re.compile(r"кому|^to\b|отримувач|recipient", re.I)
 SEND_RE = re.compile(
-    r"надіслати|відправити|^send$|press enter to send|enter, щоб надіслати",
+    r"надіслати|відправити|отправить|^send$|press enter to send|enter, щоб надіслати|enter, чтобы отправить",
     re.I,
 )
-LIKE_RE = re.compile(r"вподобай|подобай|лайк|\blike\b|thumb", re.I)
+LIKE_RE = re.compile(r"вподобай|подобай|лайк|нравится|\blike\b|thumb", re.I)
 COMPOSER_SELECTORS = [
     'div[aria-label="Повідомлення"][contenteditable="true"]',
+    'div[aria-label="Сообщение"][contenteditable="true"]',
     'div[aria-label="Message"][contenteditable="true"]',
     'div[aria-label="Написать сообщение"][contenteditable="true"]',
+    'div[aria-label="Надіслати повідомлення"][contenteditable="true"]',
     'div[aria-placeholder="Aa"][contenteditable="true"]',
     'div[contenteditable="true"][role="textbox"]',
 ]
@@ -403,8 +406,10 @@ HEADER_GENERIC = {
     "чати",
     "chats",
     "повідомлення",
+    "сообщения",
     "messages",
     "вхідні",
+    "входящие",
     "inbox",
     "переписка",
 }
@@ -1144,24 +1149,91 @@ def thread_url(person):
     return None
 
 
+MESSAGE_BUTTON_NAMES = (
+    "Повідомлення",
+    "Сообщение",
+    "Message",
+    "Написать",
+    "Надіслати повідомлення",
+    "Написати повідомлення",
+    "Отправить сообщение",
+    "Send message",
+)
+
+
+def get_single_page(context):
+    """Використовує одну-єдину вкладку браузера і закриває зайві, щоб не росла пам'ять."""
+    if context.pages:
+        primary = context.pages[0]
+        for extra in list(context.pages[1:]):
+            try:
+                extra.close()
+            except Exception:
+                pass
+        return primary
+    return context.new_page()
+
+
+def close_extra_pages(page):
+    """Закриває будь-які побічні вкладки, залишаючи тільки поточну."""
+    try:
+        for extra in list(page.context.pages):
+            if extra is not page:
+                try:
+                    extra.close()
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def goto_page(page, url, timeout=45000):
+    """Відкриває URL у тій самій вкладці; якщо domcontentloaded затримався, але сторінка вже є — продовжує."""
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=timeout)
+    except Exception:
+        try:
+            if page.locator('[role="main"], [contenteditable="true"], input[name="email"]').count() > 0:
+                print("  сторінка вже відобразилась, продовжую без очікування фонових скриптів")
+                return
+        except Exception:
+            pass
+        raise
+
+
 def click_message_button(page):
-    # Рядок, не регулярка: у браузері прапорець i не розрізняє «П» і «п».
-    # exact, щоб не влучити в іконку Messenger.
     try:
         page.evaluate("window.scrollTo(0, 0)")
     except Exception:
         pass
-    for _ in range(5):
-        for role in ("button", "link"):
-            for name in ("Повідомлення", "Message", "Написать"):
-                loc = page.get_by_role(role, name=name, exact=True)
-                try:
-                    if loc.count() > 0 and loc.first.is_visible():
-                        loc.first.click()
-                        return True
-                except Exception:
-                    continue
-        time.sleep(0.4)
+    for _ in range(8):
+        roots = []
+        try:
+            mains = page.locator('[role="main"]')
+            mcount = mains.count()
+            if mcount > 0:
+                roots.append(mains.nth(mcount - 1))
+        except Exception:
+            pass
+        roots.append(page)
+
+        for root in roots:
+            for role in ("button", "link"):
+                for name in MESSAGE_BUTTON_NAMES:
+                    loc = root.get_by_role(role, name=name, exact=True)
+                    try:
+                        count = loc.count()
+                    except Exception:
+                        continue
+                    for i in range(min(count, 6)):
+                        el = loc.nth(i)
+                        try:
+                            if el.is_visible():
+                                el.click(timeout=4000)
+                                return True
+                        except Exception:
+                            continue
+        time.sleep(0.5)
     return False
 
 
@@ -1284,7 +1356,7 @@ def wait_composer(page, timeout=40, person=None, trust_widget=False):
         ):
             drift_returns += 1
             print("  повернувся в чат за id")
-            page.goto(thread_url(person), wait_until="domcontentloaded", timeout=45000)
+            goto_page(page, thread_url(person), timeout=45000)
             time.sleep(1)
             continue
         if person and ("/messages/new" in page.url or new_message_open(page)):
@@ -1415,7 +1487,7 @@ def composer_ready(page, box, person, trust_widget=False):
     if option_matches(label, person.name):
         return True
     if trust_widget and profile_url_matches(page.url, person):
-        return bool(re.search(r"повідомлен|message|написать|напишіть|^aa$", label, re.I))
+        return bool(re.search(r"повідомлен|сообщен|message|написать|напишіть|^aa$", label, re.I))
     if not on_thread(page):
         return False
     if person.key.startswith("id:") and person.key[3:] not in (page.url or ""):
@@ -1670,7 +1742,7 @@ def close_chat(page):
         button = None
         for frame in page.frames:
             buttons = frame.get_by_role(
-                "button", name=re.compile(r"закрити чат|close chat", re.I)
+                "button", name=re.compile(r"закрити чат|закрыть чат|close chat", re.I)
             )
             try:
                 count = buttons.count()
@@ -1710,7 +1782,8 @@ def sidebar_has_outgoing(page, display_name, marker):
             if (r.left > 30 || r.right > maxX) continue;
             const text = (el.innerText || "").replace(/\\s+/g, " ").trim();
             if (!text || text.length > 280) continue;
-            if (text.includes(surname) && text.includes("Ви:") && text.includes(marker)) return true;
+            const hasYou = text.includes("Ви:") || text.includes("Вы:") || text.includes("You:");
+            if (text.includes(surname) && hasYou && text.includes(marker)) return true;
         }
         return false;
     }"""
@@ -1806,7 +1879,7 @@ def open_profile(page, person):
         and first_clean not in UNSURE_FIRST
     )
     start_url = canonical_profile_url(person) if gender_known_from_name else about_url(person)
-    page.goto(start_url, wait_until="domcontentloaded", timeout=45000)
+    goto_page(page, start_url, timeout=45000)
     try:
         page.wait_for_selector('[role="main"]', timeout=20000)
     except Exception:
@@ -1814,7 +1887,7 @@ def open_profile(page, person):
     time.sleep(0.6)
     if not profile_url_matches(page.url, person):
         print("  відкрилась не та сторінка, повертаюсь")
-        page.goto(canonical_profile_url(person), wait_until="domcontentloaded", timeout=45000)
+        goto_page(page, canonical_profile_url(person), timeout=45000)
         time.sleep(0.6)
     if not profile_url_matches(page.url, person):
         person.fb_gender, person.fb_gender_note = fallback_gender(person)
@@ -1823,7 +1896,7 @@ def open_profile(page, person):
         return
     apply_gender_from_page(page, person)
     if person.fb_gender_note != "з профілю" and not gender_known_from_name:
-        for label in ("Інформація", "About", "Особиста інформація", "Про себе", "Contact and basic info"):
+        for label in ("Інформація", "Информация", "About", "Особиста інформація", "Контактная и основная информация", "Про себе", "Contact and basic info"):
             if not profile_url_matches(page.url, person):
                 break
             link = page.get_by_role("tab", name=label, exact=True)
@@ -1861,7 +1934,7 @@ def open_chat(page, person):
     box = None
     if click_message_button(page):
         print("  відкриваю чат")
-        box = wait_composer(page, timeout=12, person=person, trust_widget=True)
+        box = wait_composer(page, timeout=30, person=person, trust_widget=True)
     if box and not chat_matches_person(page, person):
         print("  відкрився інший чат")
         box = None
@@ -1870,8 +1943,8 @@ def open_chat(page, person):
         if not fallback:
             return None
         print("  відкриваю чат за посиланням")
-        page.goto(fallback, wait_until="domcontentloaded", timeout=45000)
-        box = wait_composer(page, timeout=15, person=person)
+        goto_page(page, fallback, timeout=45000)
+        box = wait_composer(page, timeout=30, person=person)
         if box and not chat_matches_person(page, person):
             print("  відкрився інший чат")
             return None
@@ -1884,7 +1957,7 @@ def open_composer(page, person):
     box = open_chat(page, person)
     if not box:
         print("  повертаюсь на сторінку людини")
-        page.goto(canonical_profile_url(person), wait_until="domcontentloaded", timeout=45000)
+        goto_page(page, canonical_profile_url(person), timeout=45000)
         time.sleep(0.6)
         box = open_chat(page, person)
     if not box:
@@ -1936,6 +2009,7 @@ def send_one(page, person, dry_run=False):
         return False
     finally:
         close_chat(page)
+        close_extra_pages(page)
 
 
 def gender_word(gender):
@@ -2004,9 +2078,9 @@ def main(dry_run=False):
             ],
             ignore_default_args=["--enable-automation"],
         )
-        page = context.new_page()
+        page = get_single_page(context)
         page.set_default_timeout(20000)
-        page.goto("https://www.facebook.com", wait_until="domcontentloaded")
+        goto_page(page, "https://www.facebook.com", timeout=45000)
         time.sleep(1.5)
         if needs_login(page):
             if dry_run or not sys.stdin.isatty():
@@ -2019,7 +2093,7 @@ def main(dry_run=False):
         if dry_run:
             print("Перевірка: повідомлення не відправляються.")
 
-        page.goto(birthday_url, wait_until="domcontentloaded", timeout=45000)
+        goto_page(page, birthday_url, timeout=45000)
         try:
             people = collect_people(page)
         except Exception as exc:
@@ -2297,6 +2371,15 @@ def check_names():
         fails += 1
     if not is_send_button("Надіслати"):
         print("FAIL кнопка «Надіслати» відкинута")
+        fails += 1
+    if not is_send_button("Отправить") or is_send_button("Нравится"):
+        print("FAIL російські кнопки відправки/лайку")
+        fails += 1
+    if not SEARCH_RE.search("Поиск на Facebook"):
+        print("FAIL російський пошук")
+        fails += 1
+    if "Сообщение" not in MESSAGE_BUTTON_NAMES:
+        print("FAIL відсутня кнопка «Сообщение»")
         fails += 1
     if option_matches("Даша", "Даша Панченко"):
         print("FAIL у «Кому» вистачило самого імені")
