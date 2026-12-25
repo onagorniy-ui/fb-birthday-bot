@@ -517,7 +517,7 @@ COMPOSER_SELECTORS = [
     'div[contenteditable="true"][role="textbox"]',
 ]
 BAD_COMPOSER_RE = re.compile(
-    r"коментар|комментар|comment|відповід|ответ|reply|"
+    r"комент|коммент|comment|відповід|ответ|reply|"
     r"що у вас на думці|о чем вы думаете|what.?s on your mind",
     re.I,
 )
@@ -1439,52 +1439,61 @@ def click_message_button(page):
     return False
 
 
+def main_frames(page):
+    return (page.main_frame,)
+
+
 def find_composers(page):
+    main = page.main_frame
+    try:
+        has_any = main.evaluate("() => document.querySelectorAll('div[contenteditable=\"true\"]').length > 0")
+        if not has_any:
+            return []
+    except Exception:
+        return []
     labeled = []
     other = []
     seen = set()
-    for frame in page.frames:
-        for sel in COMPOSER_SELECTORS:
-            loc = frame.locator(sel)
-            try:
-                count = loc.count()
-            except Exception:
+    loc = main.locator('div[contenteditable="true"]')
+    try:
+        count = loc.count()
+    except Exception:
+        return []
+    for i in range(count):
+        el = loc.nth(i)
+        try:
+            if not el.is_visible():
                 continue
-            for i in range(count):
-                el = loc.nth(i)
-                try:
-                    if not el.is_visible():
-                        continue
-                    label = " ".join(
-                        filter(
-                            None,
-                            [
-                                el.get_attribute("aria-label"),
-                                el.get_attribute("aria-placeholder"),
-                            ],
-                        )
-                    )
-                    if (
-                        SEARCH_RE.search(label or "")
-                        or TO_RE.search(label or "")
-                        or BAD_COMPOSER_RE.search(label or "")
-                    ):
-                        continue
-                    box = el.bounding_box()
-                    key = (
-                        (round(box["x"]), round(box["y"]), round(box["width"]))
-                        if box
-                        else (sel, i, frame.url)
-                    )
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    if GOOD_COMPOSER_RE.search(label or ""):
-                        labeled.append(el)
-                    else:
-                        other.append(el)
-                except Exception:
-                    continue
+            label = " ".join(
+                filter(
+                    None,
+                    [
+                        el.get_attribute("aria-label"),
+                        el.get_attribute("aria-placeholder"),
+                    ],
+                )
+            )
+            if (
+                SEARCH_RE.search(label or "")
+                or TO_RE.search(label or "")
+                or BAD_COMPOSER_RE.search(label or "")
+            ):
+                continue
+            box = el.bounding_box()
+            key = (
+                (round(box["x"]), round(box["y"]), round(box["width"]))
+                if box
+                else ("ce", i, main.url)
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            if GOOD_COMPOSER_RE.search(label or ""):
+                labeled.append(el)
+            else:
+                other.append(el)
+        except Exception:
+            continue
     return list(reversed(labeled)) + list(reversed(other))
 
 
@@ -1495,7 +1504,7 @@ def find_composer(page):
 
 def frames_body_text(page) -> str:
     parts = []
-    for frame in page.frames:
+    for frame in main_frames(page):
         try:
             txt = frame.evaluate("() => (document.body && document.body.innerText) || ''")
             if txt:
@@ -1506,7 +1515,7 @@ def frames_body_text(page) -> str:
 
 
 def click_gate(page):
-    for frame in page.frames:
+    for frame in main_frames(page):
         buttons = frame.get_by_role("button", name=GATE_RE)
         try:
             count = buttons.count()
@@ -1534,7 +1543,7 @@ def is_locked_banner(text):
 
 def chat_locked(page):
     """Після «Продовжити» Facebook ховає поле, доки людина сама не відкриє Messenger."""
-    for frame in page.frames:
+    for frame in main_frames(page):
         try:
             loc = frame.get_by_text(LOCKED_RE)
             if loc.count() > 0 and loc.first.is_visible():
@@ -1545,7 +1554,7 @@ def chat_locked(page):
 
 
 def pin_blocked(page):
-    for frame in page.frames:
+    for frame in main_frames(page):
         try:
             loc = frame.get_by_text(PIN_RE)
             if loc.count() > 0 and loc.first.is_visible():
@@ -1570,7 +1579,7 @@ def try_submit_pin(page, pin_code: str) -> bool:
     )
     found_inputs = []
     seen = set()
-    for frame in page.frames:
+    for frame in main_frames(page):
         for sel in pin_selectors:
             loc = frame.locator(sel)
             try:
@@ -1622,7 +1631,7 @@ def try_submit_pin(page, pin_code: str) -> bool:
             time.sleep(0.1)
             page.keyboard.type(digits, delay=60)
         else:
-            for frame in page.frames:
+            for frame in main_frames(page):
                 dialog = frame.locator('[role="dialog"]')
                 try:
                     if dialog.count() > 0 and dialog.first.is_visible():
@@ -1641,13 +1650,15 @@ def try_submit_pin(page, pin_code: str) -> bool:
         return False
 
 
-def wait_composer(page, timeout=40, person=None, trust_widget=False, pin_callback=None):
-    deadline = time.time() + timeout
+def wait_composer(page, timeout=32, person=None, trust_widget=False, pin_callback=None, reclick_fn=None):
+    started_wait = time.time()
+    deadline = started_wait + timeout
     pin_announced = False
     e2ee_announced = False
     picked_recipient = False
     drift_returns = 0
     gate_clicks = 0
+    reclicks_done = 0
     while time.time() < deadline:
         if "e2ee" in page.url and not e2ee_announced:
             print("  шифрований чат, чекаю поле")
@@ -1722,6 +1733,17 @@ def wait_composer(page, timeout=40, person=None, trust_widget=False, pin_callbac
             else:
                 print("  чат просить PIN — введи його у вікні браузера, я почекаю")
                 deadline = max(deadline, time.time() + 90)
+        elapsed = time.time() - started_wait
+        if (
+            reclick_fn is not None
+            and trust_widget
+            and person is not None
+            and profile_url_matches(page.url, person)
+            and ((reclicks_done == 0 and elapsed >= 5.0) or (reclicks_done == 1 and elapsed >= 12.0))
+        ):
+            reclicks_done += 1
+            print("  повторний клік «Повідомлення» після довантаження профілю")
+            reclick_fn()
         time.sleep(0.9)
     return None
 
@@ -1729,7 +1751,7 @@ def wait_composer(page, timeout=40, person=None, trust_widget=False, pin_callbac
 def recipient_matches(page, display_name):
     tokens = [part.lower() for part in display_name.split() if len(part) > 2]
     blobs = [page.title()]
-    for frame in page.frames:
+    for frame in main_frames(page):
         for sel in ("h1", "h2"):
             try:
                 blobs.extend(frame.locator(sel).all_inner_texts())
@@ -1898,17 +1920,21 @@ def shot(page, person) -> str:
 
 
 def thread_link_from_profile(page):
-    """Лише посилання в тілі профілю. Чат у бічній панелі належить попередній людині."""
+    """Лише посилання в тілі профілю або числовий ID власника профілю."""
     try:
         return page.evaluate(
             """() => {
                 const root = document.querySelector('[role="main"]');
-                if (!root) return null;
-                const anchors = root.querySelectorAll('a[href*="/messages/t/"]');
-                for (const a of anchors) {
-                    const href = a.href || "";
-                    if (/\\/messages\\/t\\/\\d+/.test(href)) return href.split("?")[0];
+                if (root) {
+                    const anchors = root.querySelectorAll('a[href*="/messages/t/"]');
+                    for (const a of anchors) {
+                        const href = a.href || "";
+                        if (/\\/messages\\/t\\/\\d+/.test(href)) return href.split("?")[0];
+                    }
                 }
+                const html = document.documentElement ? document.documentElement.innerHTML : "";
+                const m = html.match(/"(?:profile_owner|delegate_page)"\\s*:\\s*\\{\\s*"id"\\s*:\\s*"(\\d+)"/);
+                if (m) return "https://www.facebook.com/messages/t/" + m[1];
                 return null;
             }"""
         )
@@ -1919,7 +1945,7 @@ def thread_link_from_profile(page):
 def new_message_open(page):
     if "/messages/new" in page.url:
         return True
-    for frame in page.frames:
+    for frame in main_frames(page):
         try:
             loc = frame.get_by_text(re.compile(r"^Кому:?$|^To:?$"))
             count = loc.count()
@@ -1941,7 +1967,7 @@ def new_message_open(page):
 def pick_recipient(page, display_name):
     print(f"  обираю в полі «Кому»: {display_name}")
     field = None
-    for frame in page.frames:
+    for frame in main_frames(page):
         for role in ("combobox", "textbox"):
             loc = frame.get_by_role(role, name=re.compile(r"Кому|^To", re.I))
             try:
@@ -1961,7 +1987,7 @@ def pick_recipient(page, display_name):
         return False
     time.sleep(1.4)
     visible = []
-    for frame in page.frames:
+    for frame in main_frames(page):
         options = frame.get_by_role("option")
         try:
             count = options.count()
@@ -2012,7 +2038,7 @@ def conversation_has_marker(page, marker):
         }
         return parts.join(" ").includes(marker);
     }"""
-    for frame in page.frames:
+    for frame in main_frames(page):
         try:
             if frame.evaluate(script, marker):
                 return True
@@ -2035,7 +2061,7 @@ def click_send_button(page, box, text):
         return False
     best = None
     best_y = -1
-    for frame in page.frames:
+    for frame in main_frames(page):
         buttons = frame.get_by_role("button")
         try:
             count = buttons.count()
@@ -2074,7 +2100,7 @@ def close_chat(page):
     )
     for _ in range(4):
         button = None
-        for frame in page.frames:
+        for frame in main_frames(page):
             loc = frame.locator(css_sel)
             try:
                 count = loc.count()
@@ -2091,7 +2117,7 @@ def close_chat(page):
             if button:
                 break
         if not button:
-            for frame in page.frames:
+            for frame in main_frames(page):
                 buttons = frame.get_by_role(
                     "button", name=re.compile(r"закрити чат|закрыть чат|close chat", re.I)
                 )
@@ -2138,7 +2164,7 @@ def sidebar_has_outgoing(page, display_name, marker):
         }
         return false;
     }"""
-    for frame in page.frames:
+    for frame in main_frames(page):
         try:
             if frame.evaluate(script, [surname, marker]):
                 return True
@@ -2181,7 +2207,7 @@ def bubble_has_marker(page, marker):
         }
         return false;
     }"""
-    for frame in page.frames:
+    for frame in main_frames(page):
         try:
             if frame.evaluate(script, marker):
                 return True
@@ -2235,11 +2261,11 @@ def open_profile(page, person):
         page.wait_for_selector('[role="main"]', timeout=8000)
     except Exception:
         pass
-    time.sleep(0.5)
+    time.sleep(1.5)
     if not profile_url_matches(page.url, person):
         print("  відкрилась не та сторінка, повертаюсь")
         goto_page(page, canonical_profile_url(person), timeout=45000)
-        time.sleep(0.5)
+        time.sleep(1.5)
     if not profile_url_matches(page.url, person):
         person.fb_gender, person.fb_gender_note = fallback_gender(person)
         print("  не зміг відкрити сторінку людини, визначаю стать за запасною логікою")
@@ -2286,13 +2312,18 @@ def open_chat(page, person, pin_callback=None):
     if click_message_button(page):
         print("  відкриваю чат")
         box = wait_composer(
-            page, timeout=30, person=person, trust_widget=True, pin_callback=pin_callback
+            page,
+            timeout=32,
+            person=person,
+            trust_widget=True,
+            pin_callback=pin_callback,
+            reclick_fn=lambda: click_message_button(page),
         )
     if box and not chat_matches_person(page, person):
         print("  відкрився інший чат")
         box = None
     if not box:
-        fallback = direct or thread_url(person)
+        fallback = direct or (thread_url(person) if person.key.startswith("id:") else None)
         if not fallback:
             return None
         print("  відкриваю чат за посиланням")
@@ -3088,6 +3119,9 @@ def check_names():
         fails += 1
     if not BAD_COMPOSER_RE.search("Напишите комментарий…") or not BAD_COMPOSER_RE.search("Напишіть коментар..."):
         print("FAIL BAD_COMPOSER_RE не відсіяв поле коментарів")
+        fails += 1
+    if not BAD_COMPOSER_RE.search("Комментировать как Anastasiia Patalakha") or not BAD_COMPOSER_RE.search("Коментувати як Олена"):
+        print("FAIL BAD_COMPOSER_RE не відсіяв Комментировать/Коментувати")
         fails += 1
     if option_matches("Даша", "Даша Панченко"):
         print("FAIL у «Кому» вистачило самого імені")
