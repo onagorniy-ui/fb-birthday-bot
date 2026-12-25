@@ -1,0 +1,2915 @@
+"""Вітання з днем народження у Facebook (хмарна версія для Linux + Xvfb + Telegram).
+
+Звертання завжди кирилицею. Відоме ім'я береться зі словника
+вже в кличному відмінку. Латиницю, якої немає в словнику,
+перекладаємо українською і теж вітаємо.
+Текст чоловічий чи жіночий береться зі статі в профілі Facebook,
+а шаблони завантажуються з файлу greetings.txt поруч із програмою.
+Якщо стать не вказана, йде чоловіче привітання.
+У чат Enter натискається лише після того, як текст прочитано з поля.
+Успіхом вважається лише повідомлення, яке вже видно у відкритій переписці.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import re
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Callable
+from urllib.parse import parse_qs, urlparse
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+
+GREETINGS_FILE = os.path.join(ROOT, "greetings.txt")
+SENT_FILE = os.path.join(ROOT, "sent_today.json")
+OVERRIDES_FILE = os.path.join(ROOT, "name_overrides.json")
+PROFILE_DIR = os.path.join(ROOT, "fb_profile")
+FAIL_DIR = os.path.join(ROOT, "fail_shots")
+
+SELECT_ALL_KEY = "Meta+A" if sys.platform == "darwin" else "Control+A"
+
+DEFAULT_MESSAGE_MALE = """{name}, з твоїм днем 🥳
+Бажаю, щоб цей рік приніс більше хороших людей, сильних ідей і саме твоїх моментів 😎
+Нехай справи рухаються вперед, а життя не забуває приємно дивувати.
+Файного тобі року 🚀"""
+
+DEFAULT_MESSAGE_FEMALE = """{name}, з твоїм днем! 🥳
+Бажаю, щоб цей рік був про тебе 🦋.
+Більше приємних зустрічей, красивих моментів і спонтанних «а чому б і так!» ✨
+Нехай буде багато приводів посміхатися і жити так, як тобі подобається ❤️"""
+
+MALE_SECTION_RE = re.compile(r"^\s*\[\s*чоловіки\s*\]\s*$", re.I)
+FEMALE_SECTION_RE = re.compile(r"^\s*\[\s*жінки\s*\]\s*$", re.I)
+
+
+def setup_console():
+    """Налаштовує UTF-8 у потоках виводу, щоб кирилиця та емодзі не падали."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def parse_greetings_text(raw_text: str) -> tuple[str, str]:
+    """Розбирає текст із секціями [ЧОЛОВІКИ] та [ЖІНКИ] і перевіряє шаблони."""
+    normalized = (raw_text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    sections = {}
+    current_key = None
+
+    for line in normalized.split("\n"):
+        if MALE_SECTION_RE.match(line):
+            if "male" in sections:
+                raise ValueError("У файлі привітань знайдено дублікат секції [ЧОЛОВІКИ].")
+            current_key = "male"
+            sections[current_key] = []
+            continue
+        if FEMALE_SECTION_RE.match(line):
+            if "female" in sections:
+                raise ValueError("У файлі привітань знайдено дублікат секції [ЖІНКИ].")
+            current_key = "female"
+            sections[current_key] = []
+            continue
+        if current_key is None:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            raise ValueError(
+                "У файлі привітань знайдено текст до першої секції [ЧОЛОВІКИ] або [ЖІНКИ]."
+            )
+        sections[current_key].append(line)
+
+    if "male" not in sections or "female" not in sections:
+        missing = []
+        if "male" not in sections:
+            missing.append("[ЧОЛОВІКИ]")
+        if "female" not in sections:
+            missing.append("[ЖІНКИ]")
+        raise ValueError(
+            f"У файлі привітань бракує обов'язкової секції: {', '.join(missing)}."
+        )
+
+    male_tpl = "\n".join(sections["male"]).strip()
+    female_tpl = "\n".join(sections["female"]).strip()
+
+    for label, tpl in (("[ЧОЛОВІКИ]", male_tpl), ("[ЖІНКИ]", female_tpl)):
+        if not tpl:
+            raise ValueError(f"Текст у секції {label} порожній.")
+        if "{name}" not in tpl:
+            raise ValueError(f"У тексті секції {label} обов'язково має бути {{name}}.")
+        try:
+            tpl.format(name="Тесте")
+        except (KeyError, ValueError, IndexError) as exc:
+            raise ValueError(
+                f"Некоректні фігурні дужки або плейсхолдер у секції {label}: {exc}"
+            ) from exc
+
+    return male_tpl, female_tpl
+
+
+def load_greetings(path=GREETINGS_FILE) -> tuple[str, str]:
+    """Завантажує та валідує шаблони привітань з файлу greetings.txt."""
+    if not os.path.exists(path):
+        raise FileNotFoundError(
+            f"Не знайдено файл привітань: {path}\n"
+            f"Створіть файл greetings.txt поруч із програмою ({os.path.dirname(path)})."
+        )
+    with open(path, encoding="utf-8-sig") as fh:
+        raw_text = fh.read()
+    return parse_greetings_text(raw_text)
+
+
+def save_greetings(
+    male_text: str, female_text: str, path: str = GREETINGS_FILE
+) -> tuple[str, str]:
+    """Валідує чоловічий і жіночий шаблони та атомарно записує їх у greetings.txt."""
+    male_clean = (male_text or "").strip()
+    female_clean = (female_text or "").strip()
+    formatted = f"[ЧОЛОВІКИ]\n{male_clean}\n\n[ЖІНКИ]\n{female_clean}\n"
+    male_tpl, female_tpl = parse_greetings_text(formatted)
+
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{path}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            fh.write(formatted)
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
+    return male_tpl, female_tpl
+
+
+# lemma: (стать, офіційне звертання, дружнє або None)
+# У текст іде дружнє, якщо воно є. Обидва варіанти — кирилиця.
+LEXICON = {
+    "олександр": ("male", "Олександре", "Сашо"),
+    "олексій": ("male", "Олексію", "Льошо"),
+    "андрій": ("male", "Андрію", None),
+    "дмитро": ("male", "Дмитре", "Дімо"),
+    "микола": ("male", "Миколо", "Колю"),
+    "михайло": ("male", "Михайле", "Мішо"),
+    "володимир": ("male", "Володимире", "Вово"),
+    "сергій": ("male", "Сергію", "Серьожо"),
+    "іван": ("male", "Іване", "Ваню"),
+    "роман": ("male", "Романе", "Ромо"),
+    "максим": ("male", "Максиме", "Максе"),
+    "євген": ("male", "Євгене", "Женю"),
+    "олег": ("male", "Олегу", None),
+    "петро": ("male", "Петре", None),
+    "василь": ("male", "Василю", None),
+    "ігор": ("male", "Ігоре", None),
+    "тарас": ("male", "Тарасе", None),
+    "богдан": ("male", "Богдане", None),
+    "назар": ("male", "Назаре", None),
+    "артем": ("male", "Артеме", None),
+    "денис": ("male", "Денисе", None),
+    "віталій": ("male", "Віталію", None),
+    "юрій": ("male", "Юрію", "Юро"),
+    "павло": ("male", "Павле", "Пашо"),
+    "анатолій": ("male", "Анатолію", "Толю"),
+    "валентин": ("male", "Валентине", None),
+    "григорій": ("male", "Григорію", "Гришо"),
+    "костянтин": ("male", "Костянтине", "Костю"),
+    "станіслав": ("male", "Станіславе", "Стасе"),
+    "руслан": ("male", "Руслане", None),
+    "вадим": ("male", "Вадиме", None),
+    "кирило": ("male", "Кириле", None),
+    "остап": ("male", "Остапе", None),
+    "лев": ("male", "Леве", None),
+    "ілля": ("male", "Ілле", None),
+    "микита": ("male", "Микито", None),
+    "данило": ("male", "Даниле", None),
+    "федір": ("male", "Федоре", None),
+    "степан": ("male", "Степане", None),
+    "ярослав": ("male", "Ярославе", None),
+    "владислав": ("male", "Владиславе", None),
+    "борис": ("male", "Борисе", None),
+    "гліб": ("male", "Глібе", None),
+    "тимофій": ("male", "Тимофію", "Тимо"),
+    "захар": ("male", "Захаре", None),
+    "пилип": ("male", "Пилипе", None),
+    "семен": ("male", "Семене", None),
+    "марко": ("male", "Марку", None),
+    "юлія": ("female", "Юліє", "Юлю"),
+    "олена": ("female", "Олено", "Лєно"),
+    "наталія": ("female", "Наталіє", "Наташо"),
+    "наталя": ("female", "Наталю", None),
+    "тетяна": ("female", "Тетяно", "Таню"),
+    "катерина": ("female", "Катерино", "Катю"),
+    "анастасія": ("female", "Анастасіє", "Настю"),
+    "марія": ("female", "Маріє", "Машо"),
+    "надія": ("female", "Надіє", "Надю"),
+    "ірина": ("female", "Ірино", "Іро"),
+    "світлана": ("female", "Світлано", "Свєто"),
+    "анна": ("female", "Анно", "Аню"),
+    "ганна": ("female", "Ганно", None),
+    "яна": ("female", "Яно", None),
+    "ольга": ("female", "Ольго", "Олю"),
+    "оксана": ("female", "Оксано", None),
+    "дарія": ("female", "Даріє", "Дашо"),
+    "софія": ("female", "Софіє", None),
+    "вікторія": ("female", "Вікторіє", "Віко"),
+    "аліна": ("female", "Аліно", None),
+    "поліна": ("female", "Поліно", None),
+    "крістіна": ("female", "Крістіно", None),
+    "христина": ("female", "Христино", None),
+    "аліса": ("female", "Алісо", None),
+    "валерія": ("female", "Валеріє", "Леро"),
+    "євгенія": ("female", "Євгеніє", "Женю"),
+    "галина": ("female", "Галино", "Галю"),
+    "людмила": ("female", "Людмило", "Людо"),
+    "лариса": ("female", "Ларисо", None),
+    "олеся": ("female", "Олесю", None),
+    "діана": ("female", "Діано", None),
+    "вероніка": ("female", "Вероніко", None),
+    "каріна": ("female", "Каріно", None),
+    "ангеліна": ("female", "Ангеліно", None),
+    "злата": ("female", "Злато", None),
+    "соломія": ("female", "Соломіє", None),
+    "мілана": ("female", "Мілано", None),
+    "таїсія": ("female", "Таїсіє", None),
+    "уляна": ("female", "Уляно", None),
+    "богдана": ("female", "Богдано", None),
+    "влада": ("female", "Владо", None),
+    "віра": ("female", "Віро", None),
+    "любов": ("female", "Любове", None),
+    "ніна": ("female", "Ніно", None),
+    "тамара": ("female", "Тамаро", None),
+    "жанна": ("female", "Жанно", None),
+    "інна": ("female", "Інно", None),
+    "ярослава": ("female", "Ярославо", None),
+    "маргарита": ("female", "Маргарито", None),
+    "олександра": ("female", "Олександро", "Сашо"),
+    "дарина": ("female", "Дарино", None),
+    "антоніна": ("female", "Антоніно", None),
+    "зоряна": ("female", "Зоряно", None),
+    "лілія": ("female", "Ліліє", None),
+    "марина": ("female", "Марино", None),
+    "снежана": ("female", "Снежано", None),
+    "ксенія": ("female", "Ксеніє", None),
+    "емілія": ("female", "Еміліє", None),
+}
+
+# Латиниця, російське написання і зменшувальні, якими люди підписані у Facebook.
+ALIAS_GROUPS = {
+    "олександр": ["oleksandr", "oleksander", "alexander", "alexandr", "александр"],
+    "сергій": ["sergey", "serhii", "sergiy", "sergei", "сергей"],
+    "олексій": ["alexey", "alexei", "oleksii", "oleksiy", "алексей", "льоша"],
+    "андрій": ["andrey", "andrei", "andrii", "andriy", "андрей"],
+    "дмитро": ["dmitry", "dmitri", "dmytro", "dmitriy", "дмитрий", "діма"],
+    "микола": ["nikolay", "nikolai", "mykola", "миколай", "николай", "коля"],
+    "михайло": ["mykhailo", "mikhail", "michael", "михаил", "міша"],
+    "володимир": ["volodymyr", "vladimir", "volodimir", "владимир", "вова"],
+    "іван": ["ivan", "ваня"],
+    "роман": ["roman", "рома"],
+    "максим": ["maxim", "maksym", "maksim", "макс"],
+    "євген": ["yevhen", "evgen", "evgeny", "евгений"],
+    "євгенія": ["yevheniia", "evgenia", "евгения"],
+    "олег": ["oleg", "oleh"],
+    "петро": ["petro", "petr", "пётр", "петр"],
+    "василь": ["vasyl", "vasiliy", "vasily", "василий"],
+    "ігор": ["igor", "ihor"],
+    "тарас": ["taras"],
+    "богдан": ["bohdan", "bogdan"],
+    "назар": ["nazar"],
+    "артем": ["artem", "artyom", "артём"],
+    "денис": ["denys", "denis"],
+    "віталій": ["vitalii", "vitaliy", "vitaly", "виталий"],
+    "юрій": ["yuriy", "yuri", "yurii", "юра"],
+    "павло": ["pavlo", "pavel", "паша"],
+    "анатолій": ["anatoliy", "anatolii", "анатолий", "толя"],
+    "григорій": ["hryhorii", "grigory", "григорий", "гриша"],
+    "костянтин": ["kostiantyn", "konstantin", "константин", "костя"],
+    "станіслав": ["stanislav", "стас"],
+    "руслан": ["ruslan"],
+    "вадим": ["vadym", "vadim"],
+    "кирило": ["kyrylo", "kirill", "кирилл"],
+    "остап": ["ostap"],
+    "ілля": ["ilya", "illia", "илья"],
+    "микита": ["mykyta", "nikita", "никита"],
+    "данило": ["danylo", "danilo", "данила"],
+    "федір": ["fedor", "fedir", "фёдор", "федор"],
+    "степан": ["stepan"],
+    "ярослав": ["yaroslav"],
+    "владислав": ["vladyslav", "vladislav"],
+    "борис": ["borys", "boris"],
+    "гліб": ["hlib", "gleb"],
+    "тимофій": ["tymofii", "timofey", "тима"],
+    "захар": ["zakhar"],
+    "пилип": ["pylyp", "filipp"],
+    "семен": ["semen"],
+    "марко": ["marko"],
+    "юлія": ["yulia", "yuliia", "yuliya", "julia", "юлия", "юля"],
+    "олена": ["elena", "olena", "yelena", "елена", "алёна", "алена", "лєна", "лена"],
+    "наталія": ["natalia", "nataliya", "nataliia", "natalya", "наталья", "наталия"],
+    "наталя": ["natalka"],
+    "тетяна": ["tatyana", "tetiana", "tetyana", "татьяна", "таня"],
+    "катерина": ["kateryna", "katerina", "ekaterina", "catherine", "екатерина", "катя", "katya", "katia"],
+    "анастасія": ["anastasia", "anastasiia", "anastasiya", "анастасия", "настя", "nastya", "nastia"],
+    "марія": ["maria", "mariia", "mariya", "мария", "маша"],
+    "надія": ["nadia", "nadya", "nadiya", "nadiia", "надя"],
+    "ірина": ["iryna", "irina", "ирина", "іра"],
+    "світлана": ["svitlana", "svetlana", "светлана", "свєта"],
+    "анна": ["anna", "аня"],
+    "ганна": ["hanna"],
+    "яна": ["yana"],
+    "ольга": ["olha", "olga", "оля"],
+    "оксана": ["oksana"],
+    "дарія": ["daria", "dariia", "dariya", "darya", "дарья", "даша"],
+    "софія": ["sofia", "sofiia", "sophia", "софия"],
+    "вікторія": ["victoria", "viktoriia", "viktoria", "viktoriya", "виктория", "віка"],
+    "аліна": ["alina"],
+    "поліна": ["polina"],
+    "крістіна": ["christina", "kristina"],
+    "христина": ["khrystyna", "chrystyna"],
+    "аліса": ["alisa", "alice"],
+    "валерія": ["valeria", "valeriya", "лера"],
+    "галина": ["halyna", "galina", "галя"],
+    "людмила": ["liudmyla", "lyudmila", "ludmila", "люда"],
+    "лариса": ["larysa", "larisa"],
+    "олеся": ["olesia", "olesya"],
+    "діана": ["diana"],
+    "вероніка": ["veronika"],
+    "каріна": ["karina"],
+    "ангеліна": ["angelina"],
+    "злата": ["zlata"],
+    "соломія": ["solomiia", "solomiya"],
+    "мілана": ["milana"],
+    "уляна": ["uliana", "ulyana"],
+    "богдана": ["bohdana"],
+    "влада": ["vlada"],
+    "віра": ["vira"],
+    "любов": ["liubov", "lyubov"],
+    "ніна": ["nina"],
+    "тамара": ["tamara"],
+    "жанна": ["zhanna"],
+    "інна": ["inna"],
+    "ярослава": ["yaroslava"],
+    "маргарита": ["margarita"],
+    "олександра": ["oleksandra", "alexandra"],
+    "дарина": ["darina", "daryna"],
+    "антоніна": ["antonina"],
+    "зоряна": ["zoriana"],
+    "лілія": ["liliia", "liliya"],
+    "марина": ["maryna", "marina"],
+    "снежана": ["snezhana"],
+    "ксенія": ["kseniia", "ksenia", "ксения"],
+    "емілія": ["emiliia", "emilia"],
+}
+
+# Короткі імена, з яких не визначити стать. Самі не відправляються.
+UNSURE_FIRST = {"женя", "саша", "валя", "шура"}
+
+MASCULINE_A_YA = {
+    "микола",
+    "кузьма",
+    "лука",
+    "сава",
+    "фома",
+    "микита",
+    "никита",
+    "данила",
+    "ілля",
+    "илья",
+}
+
+CYR_RE = re.compile(r"^[А-Яа-яІіЇїЄєҐґ'’\-]+$")
+LAT_RE = re.compile(r"[A-Za-z]")
+CHOICE_RE = re.compile(r"^([+-])(\d+)([mfMF])?$")
+
+MULTI = [
+    ("shch", "щ"),
+    ("zgh", "зг"),
+    ("iia", "ія"),
+    ("zh", "ж"),
+    ("kh", "х"),
+    ("ts", "ц"),
+    ("ch", "ч"),
+    ("sh", "ш"),
+    ("yu", "ю"),
+    ("ya", "я"),
+    ("ye", "є"),
+    ("yi", "ї"),
+    ("iu", "ю"),
+    ("ia", "я"),
+    ("ie", "є"),
+]
+SINGLES = {
+    "a": "а",
+    "b": "б",
+    "v": "в",
+    "h": "г",
+    "g": "ґ",
+    "d": "д",
+    "e": "е",
+    "z": "з",
+    "y": "и",
+    "i": "і",
+    "k": "к",
+    "l": "л",
+    "m": "м",
+    "n": "н",
+    "o": "о",
+    "p": "п",
+    "r": "р",
+    "s": "с",
+    "t": "т",
+    "u": "у",
+    "f": "ф",
+    "'": "",
+    "’": "",
+}
+
+RESERVED_PATHS = {
+    "events",
+    "messages",
+    "photo",
+    "photos",
+    "stories",
+    "watch",
+    "groups",
+    "hashtag",
+    "friends",
+    "birthdays",
+    "help",
+    "settings",
+    "privacy",
+    "pages",
+    "gaming",
+    "marketplace",
+    "reel",
+    "reels",
+    "notifications",
+    "search",
+    "share",
+    "dialog",
+    "login",
+    "recover",
+    "home",
+    "me",
+    "bookmarks",
+    "memories",
+    "l.php",
+    "flx",
+    "ajax",
+    "checkpoint",
+    "watch",
+    "stories",
+    "pages",
+}
+
+BAD_LINK_TEXT = re.compile(
+    r"mutual|спільн|birthday|народжен|повідом|message|написат|see all|інші|others|wrote|story|історі",
+    re.I,
+)
+GATE_RE = re.compile(
+    r"продовжити|продолжить|\bcontinue\b|відкрити чат|open chat|почати чат",
+    re.I,
+)
+LOCKED_RE = re.compile(
+    r"can.?t access this chat yet|не може отримати доступ до цього чату|"
+    r"ще не має доступу до цього чату|next logs into Messenger|"
+    r"коли .+ зайде в Messenger",
+    re.I,
+)
+PIN_RE = re.compile(r"PIN-код|пін-код|Enter your PIN|введіть PIN|введи PIN", re.I)
+SEARCH_RE = re.compile(r"пошук|search|шукати", re.I)
+TO_RE = re.compile(r"кому|^to\b|отримувач|recipient", re.I)
+SEND_RE = re.compile(
+    r"надіслати|відправити|^send$|press enter to send|enter, щоб надіслати",
+    re.I,
+)
+LIKE_RE = re.compile(r"вподобай|подобай|лайк|\blike\b|thumb", re.I)
+COMPOSER_SELECTORS = [
+    'div[aria-label="Повідомлення"][contenteditable="true"]',
+    'div[aria-label="Message"][contenteditable="true"]',
+    'div[aria-label="Написать сообщение"][contenteditable="true"]',
+    'div[aria-placeholder="Aa"][contenteditable="true"]',
+    'div[contenteditable="true"][role="textbox"]',
+]
+HEADER_GENERIC = {
+    "messenger",
+    "facebook",
+    "чати",
+    "chats",
+    "повідомлення",
+    "messages",
+    "вхідні",
+    "inbox",
+    "переписка",
+}
+
+
+def _aliases():
+    out = {}
+    for lemma, names in ALIAS_GROUPS.items():
+        out[lemma] = lemma
+        for name in names:
+            out[name.lower()] = lemma
+    return out
+
+
+ALIASES = _aliases()
+
+
+@dataclass
+class Greeting:
+    vocative: str
+    gender: str
+    confidence: str
+    how: str
+
+
+@dataclass
+class Person:
+    name: str
+    first: str
+    profile_url: str
+    key: str
+    greeting: Greeting | None = None
+    fb_gender: str = "male"
+    fb_gender_note: str = "не вказана"
+
+
+@dataclass
+class PersonResult:
+    name: str
+    vocative: str
+    gender: str          # "male" | "female"
+    gender_note: str     # "з профілю" | "не вказана"
+    how: str             # "словник" | "переклад" | "правило" | "запам'ятано"
+    confidence: str      # "sure" | "check"
+    status: str          # "sent" | "preview" | "failed" | "skipped"
+    reason: str = ""
+    screenshot_path: str = ""
+
+
+@dataclass
+class BotRunReport:
+    ok: bool
+    needs_login: bool = False
+    login_screenshot: str = ""
+    error: str = ""
+    total_found: int = 0
+    already_sent_count: int = 0
+    sent_count: int = 0
+    failed_count: int = 0
+    skipped_names: list[str] = field(default_factory=list)
+    results: list[PersonResult] = field(default_factory=list)
+    duration_sec: int = 0
+
+
+def cap_name(name):
+    parts = []
+    for chunk in name.split("-"):
+        if not chunk:
+            parts.append(chunk)
+            continue
+        parts.append(chunk[0].upper() + chunk[1:])
+    return "-".join(parts)
+
+
+def is_cyrillic_name(name):
+    return bool(name) and bool(CYR_RE.fullmatch(name)) and not LAT_RE.search(name)
+
+
+def spoken_form(entry):
+    _gender, formal, friendly = entry
+    return friendly or formal
+
+
+def guess_gender(name):
+    key = name.lower()
+    if key in MASCULINE_A_YA:
+        return "male"
+    if key.endswith(("а", "я")):
+        return "female"
+    return "male"
+
+
+def vocative_by_rules(name, gender):
+    if gender == "female":
+        if name.endswith("ія"):
+            return name[:-2] + "іє"
+        if (
+            name.endswith("я")
+            and len(name) >= 2
+            and len(name) <= 6
+            and name[-2].lower() not in "аеєиіїоуюя"
+        ):
+            return name[:-1] + "ю"
+        if name.endswith("я"):
+            return name[:-1] + "е"
+        if name.endswith("а"):
+            return name[:-1] + "о"
+        if name.lower() == "любов":
+            return "Любове"
+        return name
+    if name.endswith("й"):
+        return name[:-1] + "ю"
+    if name.endswith("ь"):
+        return name[:-1] + "ю"
+    if name.endswith("я"):
+        return name[:-1] + "е"
+    if name.endswith("а"):
+        return name[:-1] + "о"
+    if name.endswith("о"):
+        if len(name) >= 2 and name[-2].lower() in "гкх":
+            return name[:-1] + "у"
+        return name[:-1] + "е"
+    if name[-1].lower() in "гкх":
+        return name + "у"
+    return name + "е"
+
+
+def grammar_greeting(name, how, gender=None, confidence="check"):
+    pretty = cap_name(name)
+    gender = gender or guess_gender(pretty)
+    vocative = vocative_by_rules(pretty, gender)
+    if not is_cyrillic_name(vocative):
+        return None
+    if pretty.lower() in UNSURE_FIRST:
+        confidence = "check"
+    return Greeting(vocative, gender, confidence, how)
+
+
+# Англійські імена, які ліпше перекласти готовим українським відповідником.
+EN_NAMES = {
+    "john": "Джон",
+    "johnny": "Джонні",
+    "jane": "Джейн",
+    "james": "Джеймс",
+    "george": "Джордж",
+    "william": "Вільям",
+    "charles": "Чарльз",
+    "thomas": "Томас",
+    "richard": "Річард",
+    "joseph": "Джозеф",
+    "joe": "Джо",
+    "christopher": "Крістофер",
+    "chris": "Кріс",
+    "david": "Девід",
+    "robert": "Роберт",
+    "bob": "Боб",
+    "paul": "Пол",
+    "mark": "Марк",
+    "patrick": "Патрік",
+    "jack": "Джек",
+    "jacob": "Джейкоб",
+    "jason": "Джейсон",
+    "jeffrey": "Джеффрі",
+    "jeff": "Джеф",
+    "ryan": "Раян",
+    "kevin": "Кевін",
+    "brian": "Браян",
+    "edward": "Едвард",
+    "henry": "Генрі",
+    "harry": "Гаррі",
+    "peter": "Пітер",
+    "andrew": "Ендрю",
+    "jonathan": "Джонатан",
+    "nathan": "Нейтан",
+    "nicholas": "Ніколас",
+    "nick": "Нік",
+    "benjamin": "Бенджамін",
+    "ben": "Бен",
+    "samuel": "Семюел",
+    "sam": "Сем",
+    "eric": "Ерік",
+    "aaron": "Аарон",
+    "adam": "Адам",
+    "noah": "Ноа",
+    "ethan": "Ітан",
+    "tyler": "Тайлер",
+    "jordan": "Джордан",
+    "sean": "Шон",
+    "shawn": "Шон",
+    "luke": "Люк",
+    "liam": "Ліам",
+    "oliver": "Олівер",
+    "oscar": "Оскар",
+    "philip": "Філіп",
+    "phillip": "Філіп",
+    "frank": "Френк",
+    "walter": "Волтер",
+    "hugh": "Г'ю",
+    "lee": "Лі",
+    "kate": "Кейт",
+    "katie": "Кейті",
+    "sarah": "Сара",
+    "sara": "Сара",
+    "mary": "Мері",
+    "emily": "Емілі",
+    "emma": "Емма",
+    "elizabeth": "Елізабет",
+    "lisa": "Ліза",
+    "laura": "Лора",
+    "linda": "Лінда",
+    "susan": "Сьюзан",
+    "karen": "Карен",
+    "nancy": "Ненсі",
+    "ashley": "Ешлі",
+    "amanda": "Аманда",
+    "melissa": "Мелісса",
+    "stephanie": "Стефані",
+    "rebecca": "Ребекка",
+    "rachel": "Рейчел",
+    "nicole": "Ніколь",
+    "samantha": "Саманта",
+    "michelle": "Мішель",
+    "jennifer": "Дженніфер",
+    "jessica": "Джессіка",
+    "angela": "Анджела",
+    "grace": "Грейс",
+    "hannah": "Ганна",
+    "chloe": "Клої",
+    "ann": "Анна",
+    "anne": "Анна",
+    "christine": "Крістіна",
+    "julie": "Джулі",
+    "lucy": "Люсі",
+    "lily": "Лілі",
+    "alice": "Аліса",
+}
+
+FEMALE_LATIN = {
+    "kate",
+    "katie",
+    "jane",
+    "mary",
+    "emily",
+    "emma",
+    "sarah",
+    "sara",
+    "lucy",
+    "lily",
+    "grace",
+    "hannah",
+    "chloe",
+    "nicole",
+    "rachel",
+    "christine",
+    "jennifer",
+    "jessica",
+    "elizabeth",
+    "lisa",
+    "laura",
+    "linda",
+    "susan",
+    "karen",
+    "nancy",
+    "ashley",
+    "amanda",
+    "melissa",
+    "stephanie",
+    "rebecca",
+    "samantha",
+    "michelle",
+    "angela",
+    "alice",
+    "ann",
+    "anne",
+    "julie",
+}
+
+EN_MULTI = [
+    ("shch", "щ"),
+    ("tch", "ч"),
+    ("sch", "ш"),
+    ("chr", "кр"),
+    ("ch", "ч"),
+    ("sh", "ш"),
+    ("zh", "ж"),
+    ("kh", "х"),
+    ("th", "т"),
+    ("ph", "ф"),
+    ("wh", "в"),
+    ("ck", "к"),
+    ("qu", "кв"),
+    ("gh", "г"),
+    ("oo", "у"),
+    ("ee", "і"),
+    ("ea", "і"),
+    ("ay", "ей"),
+    ("ai", "ей"),
+    ("ey", "і"),
+    ("oy", "ой"),
+    ("oi", "ой"),
+    ("au", "о"),
+    ("aw", "о"),
+    ("ou", "ау"),
+    ("ow", "ау"),
+    ("oh", "о"),
+    ("ah", "а"),
+    ("yo", "йо"),
+    ("ya", "я"),
+    ("ye", "є"),
+    ("yi", "ї"),
+    ("yu", "ю"),
+]
+EN_SINGLE = {
+    "a": "а",
+    "b": "б",
+    "d": "д",
+    "e": "е",
+    "f": "ф",
+    "h": "г",
+    "i": "і",
+    "k": "к",
+    "l": "л",
+    "m": "м",
+    "n": "н",
+    "o": "о",
+    "p": "п",
+    "q": "к",
+    "r": "р",
+    "s": "с",
+    "t": "т",
+    "u": "у",
+    "v": "в",
+    "w": "в",
+    "x": "кс",
+    "y": "і",
+    "z": "з",
+}
+
+
+def latin_gender(name):
+    key = name.lower()
+    if key in FEMALE_LATIN or key.endswith(("a", "ia", "ie")):
+        return "female"
+    return "male"
+
+
+def translate_latin(name):
+    key = name.lower().replace("’", "'").replace("'", "")
+    if key in EN_NAMES:
+        return EN_NAMES[key]
+    raw = key
+    if len(raw) > 2 and raw.endswith("h") and raw[-2] in "aeiou":
+        raw = raw[:-1]
+    out = []
+    i = 0
+    while i < len(raw):
+        matched = False
+        for lat, cyr in EN_MULTI:
+            if raw.startswith(lat, i):
+                out.append(cyr)
+                i += len(lat)
+                matched = True
+                break
+        if matched:
+            continue
+        ch = raw[i]
+        nxt = raw[i + 1] if i + 1 < len(raw) else ""
+        if ch == "j":
+            out.append("дж" if nxt in "aeiouy" or nxt == "" else "й")
+            i += 1
+            continue
+        if ch == "c":
+            out.append("с" if nxt in "eiy" else "к")
+            i += 1
+            continue
+        if ch == "g":
+            out.append("дж" if nxt in "eiy" else "г")
+            i += 1
+            continue
+        if ch in EN_SINGLE:
+            out.append(EN_SINGLE[ch])
+            i += 1
+            continue
+        if ch == "-":
+            out.append("-")
+            i += 1
+            continue
+        i += 1
+    result = "".join(out)
+    if not is_cyrillic_name(result):
+        return None
+    return cap_name(result)
+
+
+def greeting_from_ukrainian(name, how, gender=None, confidence="sure"):
+    lemma = ALIASES.get(name.lower())
+    if lemma is None and name.lower() in LEXICON:
+        lemma = name.lower()
+    if lemma in LEXICON:
+        lex_gender, formal, friendly = LEXICON[lemma]
+        said = friendly or formal
+        if is_cyrillic_name(said):
+            return Greeting(said, lex_gender, "sure", "словник")
+    return grammar_greeting(name, how, gender=gender, confidence=confidence)
+
+
+def latin_to_cyr(name):
+    raw = name.lower().replace("’", "'").replace("'", "")
+    if raw.endswith("ia") and not raw.endswith("iia"):
+        raw = raw[:-2] + "iia"
+    out = []
+    i = 0
+    while i < len(raw):
+        if raw.startswith("ii", i) and i + 2 == len(raw):
+            out.append("ій")
+            i += 2
+            continue
+        if i == len(raw) - 1 and raw[i] == "y":
+            out.append("й")
+            i += 1
+            continue
+        matched = False
+        for lat, cyr in MULTI:
+            if raw.startswith(lat, i):
+                out.append(cyr)
+                i += len(lat)
+                matched = True
+                break
+        if matched:
+            continue
+        ch = raw[i]
+        if ch in SINGLES:
+            out.append(SINGLES[ch])
+            i += 1
+            continue
+        if ch == "-":
+            out.append(ch)
+            i += 1
+            continue
+        return None
+    result = "".join(out)
+    if not is_cyrillic_name(result):
+        return None
+    return cap_name(result)
+
+
+def load_overrides():
+    if not os.path.exists(OVERRIDES_FILE):
+        return {}
+    try:
+        with open(OVERRIDES_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    clean = {}
+    for key, item in data.items():
+        vocative = item.get("vocative", "")
+        gender = item.get("gender", "")
+        if gender in ("male", "female") and is_cyrillic_name(vocative):
+            clean[key.lower()] = {"vocative": vocative, "gender": gender}
+    return clean
+
+
+def save_override(first, vocative, gender):
+    data = {}
+    if os.path.exists(OVERRIDES_FILE):
+        try:
+            with open(OVERRIDES_FILE, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            data = {}
+    data[first.lower()] = {"vocative": vocative, "gender": gender}
+    with open(OVERRIDES_FILE, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=2)
+
+
+def resolve_first(first, overrides=None):
+    raw = first.strip(".,!?:;«»\"'").replace("’", "'")
+    key = raw.lower()
+    learned = overrides if overrides is not None else {}
+    if key in learned:
+        item = learned[key]
+        return Greeting(item["vocative"], item["gender"], "sure", "запам'ятано")
+
+    lemma = ALIASES.get(key)
+    cyr_guess = None
+    if lemma is None and is_cyrillic_name(key):
+        lemma = key if key in LEXICON else None
+        if lemma is None:
+            greeting = grammar_greeting(key, "правило")
+            if greeting and key in UNSURE_FIRST:
+                greeting.confidence = "check"
+            return greeting
+    if lemma is None and LAT_RE.search(key):
+        english = key in EN_NAMES or re.search(r"[jwxqc]|ck|th|ph", key)
+        if not english:
+            cyr_guess = latin_to_cyr(raw)
+            if cyr_guess:
+                lk = cyr_guess.lower()
+                lemma = ALIASES.get(lk)
+                if lemma is None and lk in LEXICON:
+                    lemma = lk
+                if lemma is None:
+                    return greeting_from_ukrainian(
+                        cyr_guess, "переклад", gender=latin_gender(key), confidence="sure"
+                    )
+        if lemma is None:
+            translated = translate_latin(raw)
+            if translated:
+                return greeting_from_ukrainian(
+                    translated, "переклад", gender=latin_gender(key), confidence="sure"
+                )
+    if lemma in LEXICON:
+        gender, formal, friendly = LEXICON[lemma]
+        said = friendly or formal
+        if not is_cyrillic_name(said):
+            return None
+        confidence = "check" if key in UNSURE_FIRST else "sure"
+        return Greeting(said, gender, confidence, "словник")
+    return None
+
+
+def render(greeting, gender=None, templates=None):
+    if not is_cyrillic_name(greeting.vocative):
+        raise RuntimeError(f"звертання не кирилицею: {greeting.vocative}")
+    chosen = greeting.gender if gender is None else gender
+    male_tpl, female_tpl = templates if templates is not None else (
+        DEFAULT_MESSAGE_MALE,
+        DEFAULT_MESSAGE_FEMALE,
+    )
+    template = female_tpl if chosen == "female" else male_tpl
+    return template.format(name=greeting.vocative)
+
+
+def classify_gender_value(value):
+    if re.search(r"жін|female|женщин|женск", value, re.I):
+        return "female"
+    if re.search(r"чолов|мужчин|мужск|(?<![a-z])male\b", value, re.I):
+        return "male"
+    return None
+
+
+def parse_gender_from_about(text):
+    """Стать лише з рядка поля профілю. Інший текст сторінки не враховується."""
+    lines = [re.sub(r"\s+", " ", line).strip() for line in (text or "").splitlines()]
+    lines = [line for line in lines if line]
+    label = re.compile(r"^(стать|gender|пол)\b[:\s·\-–]*(.*)$", re.I)
+    for i, line in enumerate(lines):
+        if len(line) > 80:
+            continue
+        match = label.match(line)
+        if not match:
+            continue
+        inline = classify_gender_value(match.group(2) or "")
+        if inline:
+            return inline
+        if i + 1 < len(lines):
+            nxt = classify_gender_value(lines[i + 1])
+            if nxt:
+                return nxt
+    return None
+
+
+def profile_url_matches(url, person):
+    """profile.php?id=...&sk=about Facebook відчиняє на залогіненому користувачі."""
+    hay = (url or "").lower()
+    if person.key.startswith("id:"):
+        return person.key[3:] in hay
+    if person.key.startswith("user:"):
+        return person.key.split(":", 1)[1].lower() in hay
+    return False
+
+
+def about_url(person):
+    if person.key.startswith("id:"):
+        return f"https://www.facebook.com/profile.php?id={person.key[3:]}"
+    username = person.profile_url.rstrip("/").split("/")[-1]
+    return f"https://www.facebook.com/{username}/about_contact_and_basic_info"
+
+
+def canonical_profile_url(person):
+    if person.key.startswith("id:"):
+        return f"https://www.facebook.com/profile.php?id={person.key[3:]}"
+    return f"https://www.facebook.com/{person.key.split(':', 1)[1]}"
+
+
+def apply_gender_from_page(page, person):
+    """Читає стать з уже відкритої сторінки профілю. Якщо поля немає — чоловіче."""
+    try:
+        text = page.locator('[role="main"]').inner_text(timeout=5000)
+    except Exception:
+        text = ""
+    found = parse_gender_from_about(text)
+    if found in ("female", "male"):
+        person.fb_gender, person.fb_gender_note = found, "з профілю"
+    else:
+        person.fb_gender, person.fb_gender_note = "male", "не вказана"
+
+
+def needs_login(page):
+    if re.search(r"login|checkpoint", page.url):
+        return True
+    try:
+        if page.locator('input[name="email"]').count() > 0:
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def load_sent():
+    today = date.today().isoformat()
+    empty = {"date": today, "sent": []}
+    if not os.path.exists(SENT_FILE):
+        return empty
+    try:
+        with open(SENT_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return empty
+    if isinstance(data, list):
+        modified = date.fromtimestamp(os.path.getmtime(SENT_FILE))
+        if modified == date.today():
+            return {
+                "date": today,
+                "sent": [{"key": "", "name": name} for name in data],
+            }
+        return empty
+    if data.get("date") != today:
+        return empty
+    return {"date": today, "sent": data.get("sent", [])}
+
+
+def already_sent(state, person):
+    for item in state["sent"]:
+        if person.key and item.get("key") == person.key:
+            return True
+        if item.get("name") == person.name:
+            return True
+    return False
+
+
+def remember_sent(state, person):
+    state["sent"].append({"key": person.key, "name": person.name})
+    tmp_path = f"{SENT_FILE}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, SENT_FILE)
+
+
+def cleanup_chrome_locks(profile_dir=PROFILE_DIR):
+    warned = False
+    for lock_file in ["SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile"]:
+        path = os.path.join(profile_dir, lock_file)
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+                print(f"прибрав блокування браузера: {lock_file}")
+            except OSError:
+                if not warned:
+                    print(
+                        "Увага: профіль браузера зайнятий іншим вікном. "
+                        "Якщо браузер не відкриється — закрийте вікна Chrome/Chromium цього профілю."
+                    )
+                    warned = True
+
+
+def launch_browser_context(playwright_instance):
+    """Запускає Chrome/Chromium під Ubuntu Linux + Xvfb (:99) з прапорцями для 1 ГБ RAM."""
+    os.makedirs(PROFILE_DIR, exist_ok=True)
+    launch_kwargs = {
+        "user_data_dir": PROFILE_DIR,
+        "headless": False,
+        "args": [
+            "--disable-blink-features=AutomationControlled",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-default-apps",
+            "--disable-dev-shm-usage",
+            "--window-size=1280,900",
+        ],
+        "ignore_default_args": ["--enable-automation"],
+    }
+    try:
+        return playwright_instance.chromium.launch_persistent_context(
+            channel="chrome", **launch_kwargs
+        )
+    except Exception:
+        try:
+            print("Google Chrome не знайдено, запускаю Chromium...")
+            return playwright_instance.chromium.launch_persistent_context(
+                channel="chromium", **launch_kwargs
+            )
+        except Exception:
+            print("Channel chromium не знайдено, запускаю стандартний Chromium Playwright...")
+            return playwright_instance.chromium.launch_persistent_context(**launch_kwargs)
+
+
+def parse_profile(href):
+    if not href:
+        return None
+    if href.startswith("/"):
+        href = "https://www.facebook.com" + href
+    parsed = urlparse(href.split("#")[0])
+    host = parsed.netloc.lower()
+    if host.startswith("m."):
+        host = host[2:]
+    if not host.endswith("facebook.com"):
+        return None
+    parts = [part for part in parsed.path.split("/") if part]
+    if not parts:
+        return None
+    if parts[0] == "profile.php":
+        pid = (parse_qs(parsed.query).get("id") or [None])[0]
+        if not pid or not str(pid).isdigit():
+            return None
+        return f"https://www.facebook.com/profile.php?id={pid}", f"id:{pid}"
+    if parts[0] == "people" and len(parts) >= 3 and parts[2].isdigit():
+        pid = parts[2]
+        return f"https://www.facebook.com/people/{parts[1]}/{pid}", f"id:{pid}"
+    if len(parts) == 1 and parts[0].lower() not in RESERVED_PATHS:
+        username = parts[0]
+        return f"https://www.facebook.com/{username}", f"user:{username.lower()}"
+    return None
+
+
+def good_display_name(text):
+    text = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", text or "")
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text or len(text) > 60 or BAD_LINK_TEXT.search(text):
+        return None
+    if re.search(r"\b(та|and)\b", text, re.I):
+        return None
+    parts = [part for part in text.split() if part[0].isalpha()]
+    if not 2 <= len(parts) <= 4:
+        return None
+    return " ".join(parts)
+
+
+def looks_like_mutual(item):
+    parent = item.get("parentText") or ""
+    if re.search(r"спільн|mutual| and \d| та \d+| та інші| and others| та ще", parent, re.I):
+        return True
+    if item.get("siblingLinks", 1) >= 2 and len(parent) < 120 and re.search(r"\b(та|and)\b", parent, re.I):
+        return True
+    return False
+
+
+EXTRACT_JS = """
+() => {
+  const root = document.querySelector('[data-pagelet="CometBirthdaysToday"]');
+  if (!root) return [];
+  const out = [];
+  for (const a of root.querySelectorAll("a[href]")) {
+    const href = a.href || a.getAttribute("href") || "";
+    let text = (a.innerText || "").replace(/\\s+/g, " ").trim();
+    if (!text) text = (a.getAttribute("aria-label") || "").replace(/\\s+/g, " ").trim();
+    const parent = a.parentElement;
+    const parentText = parent ? (parent.innerText || "").replace(/\\s+/g, " ").trim() : "";
+    const siblingLinks = parent ? parent.querySelectorAll("a[href]").length : 1;
+    out.push({ href, text, parentText, siblingLinks });
+  }
+  return out;
+}
+"""
+
+
+def collect_people(page):
+    page.wait_for_selector('[data-pagelet="CometBirthdaysToday"]', timeout=30000)
+    found = {}
+    stagnant = 0
+    for _ in range(8):
+        before = len(found)
+        for item in page.evaluate(EXTRACT_JS):
+            if looks_like_mutual(item):
+                continue
+            name = good_display_name(item.get("text"))
+            parsed = parse_profile(item.get("href"))
+            if not name or not parsed:
+                continue
+            url, key = parsed
+            found.setdefault(key, Person(name=name, first=name.split()[0], profile_url=url, key=key))
+        if len(found) == before:
+            stagnant += 1
+            if stagnant >= 2:
+                break
+        else:
+            stagnant = 0
+        page.mouse.wheel(0, 1400)
+        time.sleep(0.7)
+    return list(found.values())
+
+
+def thread_url(person):
+    if person.key.startswith("id:"):
+        return f"https://www.facebook.com/messages/t/{person.key[3:]}"
+    if person.key.startswith("user:"):
+        return f"https://www.facebook.com/messages/t/{person.profile_url.rstrip('/').split('/')[-1]}"
+    return None
+
+
+def click_message_button(page):
+    # Рядок, не регулярка: у браузері прапорець i не розрізняє «П» і «п».
+    # exact, щоб не влучити в іконку Messenger.
+    try:
+        page.evaluate("window.scrollTo(0, 0)")
+    except Exception:
+        pass
+    for _ in range(5):
+        for role in ("button", "link"):
+            for name in ("Повідомлення", "Message", "Написать"):
+                loc = page.get_by_role(role, name=name, exact=True)
+                try:
+                    if loc.count() > 0 and loc.first.is_visible():
+                        loc.first.click()
+                        return True
+                except Exception:
+                    continue
+        time.sleep(0.4)
+    return False
+
+
+def find_composer(page):
+    labeled = []
+    other = []
+    seen = set()
+    for frame in page.frames:
+        for sel in COMPOSER_SELECTORS:
+            loc = frame.locator(sel)
+            try:
+                count = loc.count()
+            except Exception:
+                continue
+            for i in range(count):
+                el = loc.nth(i)
+                try:
+                    if not el.is_visible():
+                        continue
+                    label = " ".join(
+                        filter(
+                            None,
+                            [
+                                el.get_attribute("aria-label"),
+                                el.get_attribute("aria-placeholder"),
+                            ],
+                        )
+                    )
+                    if SEARCH_RE.search(label or "") or TO_RE.search(label or ""):
+                        continue
+                    box = el.bounding_box()
+                    key = (
+                        (round(box["x"]), round(box["y"]), round(box["width"]))
+                        if box
+                        else (sel, i, frame.url)
+                    )
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    if re.search(r"повідомлен|message|написать|^aa$", label or "", re.I):
+                        labeled.append(el)
+                    else:
+                        other.append(el)
+                except Exception:
+                    continue
+    if labeled:
+        return labeled[-1]
+    if other:
+        return other[-1]
+    return None
+
+
+def click_gate(page):
+    for frame in page.frames:
+        buttons = frame.get_by_role("button", name=GATE_RE)
+        try:
+            count = buttons.count()
+        except Exception:
+            continue
+        for i in range(count):
+            btn = buttons.nth(i)
+            try:
+                if not btn.is_visible():
+                    continue
+                name = btn.inner_text() or ""
+                if re.search(r"\bas\b| як ", name, re.I):
+                    continue
+                btn.click()
+                print("  закрив проміжний екран чату")
+                return True
+            except Exception:
+                continue
+    return False
+
+
+def is_locked_banner(text):
+    return bool(LOCKED_RE.search(text or ""))
+
+
+def chat_locked(page):
+    """Після «Продовжити» Facebook ховає поле, доки людина сама не відкриє Messenger."""
+    for frame in page.frames:
+        try:
+            loc = frame.get_by_text(LOCKED_RE)
+            if loc.count() > 0 and loc.first.is_visible():
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def pin_blocked(page):
+    for frame in page.frames:
+        try:
+            loc = frame.get_by_text(PIN_RE)
+            if loc.count() > 0 and loc.first.is_visible():
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def try_submit_pin(page, pin_code: str) -> bool:
+    """Вводить PIN-код E2EE Messenger у видиме поле (або 6 клітинок) і тисне Enter."""
+    digits = re.sub(r"\D+", "", pin_code or "")
+    if not digits or page is None:
+        return False
+
+    pin_selectors = (
+        'input[type="password"]',
+        'input[autocomplete="one-time-code"]',
+        'input[inputmode="numeric"]',
+        'input[type="tel"]',
+        'input[type="text"]',
+    )
+    found_inputs = []
+    seen = set()
+    for frame in page.frames:
+        for sel in pin_selectors:
+            loc = frame.locator(sel)
+            try:
+                count = loc.count()
+            except Exception:
+                continue
+            for i in range(min(count, 12)):
+                el = loc.nth(i)
+                try:
+                    if not el.is_visible():
+                        continue
+                    label = " ".join(
+                        filter(
+                            None,
+                            [
+                                el.get_attribute("aria-label"),
+                                el.get_attribute("placeholder"),
+                            ],
+                        )
+                    )
+                    if SEARCH_RE.search(label):
+                        continue
+                    box = el.bounding_box()
+                    key = (
+                        (round(box["x"]), round(box["y"]), round(box["width"]))
+                        if box
+                        else (sel, i, frame.url)
+                    )
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    order_key = (round(box["y"]), round(box["x"])) if box else (0, i)
+                    found_inputs.append((order_key, el))
+                except Exception:
+                    continue
+
+    found_inputs.sort(key=lambda item: item[0])
+    try:
+        if len(found_inputs) == 1:
+            field = found_inputs[0][1]
+            field.click()
+            time.sleep(0.1)
+            page.keyboard.press(SELECT_ALL_KEY)
+            page.keyboard.press("Backspace")
+            page.keyboard.type(digits, delay=60)
+        elif len(found_inputs) > 1:
+            first_cell = found_inputs[0][1]
+            first_cell.click()
+            time.sleep(0.1)
+            page.keyboard.type(digits, delay=60)
+        else:
+            for frame in page.frames:
+                dialog = frame.locator('[role="dialog"]')
+                try:
+                    if dialog.count() > 0 and dialog.first.is_visible():
+                        dialog.first.click()
+                        break
+                except Exception:
+                    continue
+            time.sleep(0.1)
+            page.keyboard.type(digits, delay=60)
+
+        time.sleep(0.2)
+        page.keyboard.press("Enter")
+        time.sleep(2.0)
+        return True
+    except Exception:
+        return False
+
+
+def wait_composer(page, timeout=40, person=None, trust_widget=False, pin_callback=None):
+    deadline = time.time() + timeout
+    pin_announced = False
+    e2ee_announced = False
+    picked_recipient = False
+    drift_returns = 0
+    gate_clicks = 0
+    while time.time() < deadline:
+        if "e2ee" in page.url and not e2ee_announced:
+            print("  шифрований чат, чекаю поле")
+            e2ee_announced = True
+        if (
+            person
+            and person.key.startswith("id:")
+            and "/messages/" in page.url
+            and person.key[3:] not in page.url
+            and drift_returns < 2
+        ):
+            drift_returns += 1
+            print("  повернувся в чат за id")
+            page.goto(thread_url(person), wait_until="domcontentloaded", timeout=45000)
+            time.sleep(1)
+            continue
+        if person and ("/messages/new" in page.url or new_message_open(page)):
+            if not picked_recipient:
+                picked_recipient = True
+                if not pick_recipient(page, person.name):
+                    return None
+                time.sleep(0.6)
+                page.keyboard.press("Escape")
+                time.sleep(0.4)
+            box = find_composer(page)
+            if box and option_matches(composer_label(box), person.name):
+                return box
+            return None
+        box = find_composer(page)
+        if (
+            box
+            and person
+            and on_thread(page)
+            and not composer_ready(page, box, person, trust_widget)
+            and recipient_matches(page, person.name) == "mismatch"
+        ):
+            print("  відкрився інший чат")
+            return None
+        if box and (person is None or composer_ready(page, box, person, trust_widget)):
+            return box
+        if chat_locked(page):
+            print("  чат недоступний: людина ще не заходила в Messenger")
+            return None
+        if gate_clicks < 2 and click_gate(page):
+            gate_clicks += 1
+            time.sleep(1)
+            continue
+        if pin_blocked(page) and not pin_announced:
+            pin_announced = True
+            if pin_callback is not None:
+                os.makedirs(FAIL_DIR, exist_ok=True)
+                pin_shot_path = os.path.join(FAIL_DIR, "pin_prompt.png")
+                try:
+                    page.screenshot(path=pin_shot_path)
+                except Exception:
+                    pin_shot_path = ""
+                pin = pin_callback(pin_shot_path)
+                digits = re.sub(r"\D+", "", pin or "")
+                if digits:
+                    print("  отримав PIN із Telegram, вводжу...")
+                    try_submit_pin(page, digits)
+                    deadline = max(deadline, time.time() + 25)
+                    continue
+            else:
+                print("  чат просить PIN — введи його у вікні браузера, я почекаю")
+                deadline = max(deadline, time.time() + 90)
+        time.sleep(0.5)
+    return None
+
+
+def recipient_matches(page, display_name):
+    tokens = [part.lower() for part in display_name.split() if len(part) > 2]
+    blobs = [page.title()]
+    for frame in page.frames:
+        for sel in ("h1", "h2"):
+            try:
+                blobs.extend(frame.locator(sel).all_inner_texts())
+            except Exception:
+                continue
+    hay = " ".join(blobs).lower()
+    if any(token in hay for token in tokens):
+        return "ok"
+    words = set(re.findall(r"[0-9A-Za-zА-Яа-яІіЇїЄєҐґ']+", hay))
+    meaningful = {word for word in words if word not in HEADER_GENERIC and len(word) > 2}
+    if len(meaningful) <= 1:
+        return "unknown"
+    return "mismatch"
+
+
+def squish(text):
+    text = (text or "").replace("\u200b", "").replace("\xa0", " ")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def read_box(box):
+    return squish(box.inner_text(timeout=2000) or "")
+
+
+def messages_match(composer_text, message):
+    """Поле ще тримає привітання, включно з зайвим переносом після Enter."""
+    left = squish(composer_text)
+    right = squish(message)
+    if not left or not right:
+        return False
+    return left == right or left.startswith(right)
+
+
+def outgoing_marker(text):
+    first = squish((text or "").split("\n")[0])
+    return re.sub(r"[\s!.,:;🥳🎉✨❤️😎🚀🦋]+$", "", first).strip()
+
+
+def delivery_confirmed(composer_text, message, chat_row_has_outgoing, on_thread=True):
+    """Успіх — рядок «Ви:» у списку чатів. Чернетка в полі ним не є."""
+    del on_thread
+    if messages_match(composer_text, message):
+        return False
+    return bool(chat_row_has_outgoing)
+
+
+def on_thread(page):
+    url = page.url or ""
+    if "/messages/new" in url:
+        return False
+    return "/messages/t/" in url or "/messages/e2ee/t/" in url
+
+
+def composer_label(box):
+    try:
+        return squish(
+            " ".join(
+                filter(
+                    None,
+                    [box.get_attribute("aria-label"), box.get_attribute("aria-placeholder")],
+                )
+            )
+        )
+    except Exception:
+        return ""
+
+
+def unique_match(texts, display_name):
+    """Одне повне збігання. Кілька людей з тим самим ім'ям — не вибираємо навмання."""
+    hits = [text for text in texts if option_matches(text, display_name)]
+    if len(hits) == 1:
+        return hits[0]
+    return None
+
+
+def composer_ready(page, box, person, trust_widget=False):
+    """Поле цієї людини. Віджет на її сторінці теж підходить, екран «Кому» — ні."""
+    if "/messages/new" in (page.url or ""):
+        return False
+    label = composer_label(box)
+    if re.search(r"коментар|comment", label, re.I):
+        return False
+    if option_matches(label, person.name):
+        return True
+    if trust_widget and profile_url_matches(page.url, person):
+        return bool(re.search(r"повідомлен|message|написать|напишіть|^aa$", label, re.I))
+    if not on_thread(page):
+        return False
+    if person.key.startswith("id:") and person.key[3:] not in (page.url or ""):
+        return False
+    surname = person.name.split()[-1]
+    return bool(surname) and conversation_has_marker(page, surname)
+
+
+def name_tokens(display_name):
+    return [part.lower() for part in display_name.split() if len(part) > 2]
+
+
+def option_matches(text, display_name):
+    hay = squish(text).lower()
+    tokens = name_tokens(display_name)
+    return bool(tokens) and all(token in hay for token in tokens)
+
+
+def put_text(page, box, text):
+    expected = squish(text)
+
+    def matches():
+        try:
+            return read_box(box) == expected
+        except Exception:
+            return False
+
+    box.click()
+    time.sleep(0.2)
+    box.evaluate(
+        """(el, text) => {
+            el.focus();
+            const sel = window.getSelection();
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            sel.removeAllRanges();
+            sel.addRange(range);
+            const data = new DataTransfer();
+            data.setData("text/plain", text);
+            const ev = new ClipboardEvent("paste", { bubbles: true, cancelable: true });
+            Object.defineProperty(ev, "clipboardData", { value: data });
+            el.dispatchEvent(ev);
+        }""",
+        text,
+    )
+    time.sleep(0.5)
+    if matches():
+        return True
+
+    box.click()
+    page.keyboard.press(SELECT_ALL_KEY)
+    page.keyboard.press("Backspace")
+    page.keyboard.insert_text(text)
+    time.sleep(0.4)
+    if matches():
+        return True
+
+    box.click()
+    page.keyboard.press(SELECT_ALL_KEY)
+    page.keyboard.press("Backspace")
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        page.keyboard.type(line, delay=8)
+        if i != len(lines) - 1:
+            page.keyboard.press("Shift+Enter")
+    time.sleep(0.4)
+    return matches()
+
+
+def shot(page, person) -> str:
+    os.makedirs(FAIL_DIR, exist_ok=True)
+    safe = re.sub(r"[^\w\-]+", "_", person.name, flags=re.UNICODE)[:40] or "person"
+    path = os.path.join(FAIL_DIR, f"{safe}.png")
+    try:
+        page.screenshot(path=path)
+        print(f"  скрін: {path}")
+        return path
+    except Exception:
+        return ""
+
+
+def thread_link_from_profile(page):
+    """Лише посилання в тілі профілю. Чат у бічній панелі належить попередній людині."""
+    try:
+        return page.evaluate(
+            """() => {
+                const root = document.querySelector('[role="main"]');
+                if (!root) return null;
+                const anchors = root.querySelectorAll('a[href*="/messages/t/"]');
+                for (const a of anchors) {
+                    const href = a.href || "";
+                    if (/\\/messages\\/t\\/\\d+/.test(href)) return href.split("?")[0];
+                }
+                return null;
+            }"""
+        )
+    except Exception:
+        return None
+
+
+def new_message_open(page):
+    if "/messages/new" in page.url:
+        return True
+    for frame in page.frames:
+        try:
+            loc = frame.get_by_text(re.compile(r"^Кому:?$|^To:?$"))
+            count = loc.count()
+        except Exception:
+            continue
+        for i in range(min(count, 5)):
+            el = loc.nth(i)
+            try:
+                if not el.is_visible():
+                    continue
+                box = el.bounding_box()
+                if box and box["x"] > 280 and box["y"] < 420:
+                    return True
+            except Exception:
+                continue
+    return False
+
+
+def pick_recipient(page, display_name):
+    print(f"  обираю в полі «Кому»: {display_name}")
+    field = None
+    for frame in page.frames:
+        for role in ("combobox", "textbox"):
+            loc = frame.get_by_role(role, name=re.compile(r"Кому|^To", re.I))
+            try:
+                if loc.count() > 0 and loc.first.is_visible():
+                    field = loc.first
+                    break
+            except Exception:
+                continue
+        if field:
+            break
+    try:
+        if field:
+            field.click()
+        page.keyboard.type(display_name, delay=20)
+    except Exception:
+        print("  не зміг ввести ім'я в «Кому»")
+        return False
+    time.sleep(1.4)
+    visible = []
+    for frame in page.frames:
+        options = frame.get_by_role("option")
+        try:
+            count = options.count()
+        except Exception:
+            count = 0
+        for i in range(min(count, 8)):
+            opt = options.nth(i)
+            try:
+                if opt.is_visible():
+                    visible.append((opt, opt.inner_text() or ""))
+            except Exception:
+                continue
+    chosen = unique_match([text for _, text in visible], display_name)
+    if chosen is None and len([text for _, text in visible if option_matches(text, display_name)]) > 1:
+        print("  кілька людей з таким ім'ям, зі списку не вибираю")
+        return False
+    for opt, text in visible:
+        if text == chosen:
+            try:
+                opt.click()
+                print("  обрав людину зі списку")
+                return True
+            except Exception:
+                continue
+    print("  не знайшов людину в полі «Кому»")
+    return False
+
+
+def conversation_has_marker(page, marker):
+    if not marker:
+        return False
+    script = """(marker) => {
+        const width = window.innerWidth || 1200;
+        const minX = width * 0.36;
+        const parts = [];
+        for (const el of document.querySelectorAll("div, span, p")) {
+            if (el.closest('[contenteditable="true"]')) continue;
+            const r = el.getBoundingClientRect();
+            if (r.left < minX || r.width < 2 || r.height < 2) continue;
+            if (r.bottom < 0 || r.top > (window.innerHeight || 800)) continue;
+            const own = Array.from(el.childNodes)
+                .filter((node) => node.nodeType === 3)
+                .map((node) => node.textContent || "")
+                .join(" ")
+                .replace(/\\s+/g, " ")
+                .trim();
+            if (own) parts.push(own);
+        }
+        return parts.join(" ").includes(marker);
+    }"""
+    for frame in page.frames:
+        try:
+            if frame.evaluate(script, marker):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def is_send_button(label):
+    if not label or LIKE_RE.search(label):
+        return False
+    return bool(SEND_RE.search(label))
+
+
+def click_send_button(page, box, text):
+    try:
+        if not messages_match(read_box(box), text):
+            return False
+    except Exception:
+        return False
+    best = None
+    best_y = -1
+    for frame in page.frames:
+        buttons = frame.get_by_role("button")
+        try:
+            count = buttons.count()
+        except Exception:
+            continue
+        for i in range(min(count, 50)):
+            btn = buttons.nth(i)
+            try:
+                if not btn.is_visible():
+                    continue
+                label = " ".join(
+                    filter(None, [btn.get_attribute("aria-label"), btn.inner_text()])
+                )
+                if not is_send_button(label):
+                    continue
+                bounds = btn.bounding_box()
+                if not bounds or bounds["y"] < best_y:
+                    continue
+                best = btn
+                best_y = bounds["y"]
+            except Exception:
+                continue
+    if not best:
+        return False
+    best.click()
+    print("  натиснув «Надіслати»")
+    return True
+
+
+def close_chat(page):
+    closed = False
+    for _ in range(4):
+        button = None
+        for frame in page.frames:
+            buttons = frame.get_by_role(
+                "button", name=re.compile(r"закрити чат|close chat", re.I)
+            )
+            try:
+                count = buttons.count()
+            except Exception:
+                continue
+            for i in range(min(count, 6)):
+                btn = buttons.nth(i)
+                try:
+                    if btn.is_visible():
+                        button = btn
+                        break
+                except Exception:
+                    continue
+            if button:
+                break
+        if not button:
+            break
+        try:
+            button.click()
+            closed = True
+            time.sleep(0.3)
+        except Exception:
+            break
+    if closed:
+        print("  закрив чат")
+
+
+def sidebar_has_outgoing(page, display_name, marker):
+    surname = (display_name or "").split()[-1]
+    if not surname or not marker:
+        return False
+    script = """([surname, marker]) => {
+        const maxX = (window.innerWidth || 1200) * 0.45;
+        for (const el of document.querySelectorAll("a, div, [role='row'], [role='link']")) {
+            const r = el.getBoundingClientRect();
+            if (r.width < 80 || r.height < 40 || r.height > 140) continue;
+            if (r.left > 30 || r.right > maxX) continue;
+            const text = (el.innerText || "").replace(/\\s+/g, " ").trim();
+            if (!text || text.length > 280) continue;
+            if (text.includes(surname) && text.includes("Ви:") && text.includes(marker)) return true;
+        }
+        return false;
+    }"""
+    for frame in page.frames:
+        try:
+            if frame.evaluate(script, [surname, marker]):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def wait_delivered(page, box, text, person, timeout):
+    marker = outgoing_marker(text)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            current = read_box(box)
+        except Exception:
+            current = ""
+        if delivery_confirmed(
+            current,
+            text,
+            sidebar_has_outgoing(page, person.name, marker) or bubble_has_marker(page, marker),
+            on_thread(page),
+        ):
+            return True
+        time.sleep(0.4)
+    return False
+
+
+def bubble_has_marker(page, marker):
+    """Текст уже в бульбашці чату, включно з віджетом, а не в полі вводу."""
+    if not marker:
+        return False
+    script = """(marker) => {
+        for (const el of document.querySelectorAll("div, span")) {
+            if (el.closest('[contenteditable="true"]')) continue;
+            const text = (el.innerText || "").replace(/\\s+/g, " ").trim();
+            if (!text || text.length > 500 || !text.includes(marker)) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 8 || r.height < 8 || r.height > 420) continue;
+            return true;
+        }
+        return false;
+    }"""
+    for frame in page.frames:
+        try:
+            if frame.evaluate(script, marker):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def push_send(page, box, text, person):
+    try:
+        box.click()
+        time.sleep(0.2)
+        box.press("Enter")
+    except Exception:
+        pass
+    if wait_delivered(page, box, text, person, timeout=5):
+        return True
+    if click_send_button(page, box, text) and wait_delivered(page, box, text, person, timeout=8):
+        return True
+    return False
+
+
+def replace_with_typing(page, box, text):
+    try:
+        box.click()
+        page.keyboard.press(SELECT_ALL_KEY)
+        page.keyboard.press("Backspace")
+        time.sleep(0.2)
+        lines = text.split("\n")
+        for i, line in enumerate(lines):
+            page.keyboard.type(line, delay=6)
+            if i != len(lines) - 1:
+                page.keyboard.press("Shift+Enter")
+        time.sleep(0.3)
+        return read_box(box) == squish(text)
+    except Exception:
+        return False
+
+
+def open_profile(page, person):
+    print("  відкриваю профіль")
+    page.goto(about_url(person), wait_until="domcontentloaded", timeout=45000)
+    try:
+        page.wait_for_selector('[role="main"]', timeout=20000)
+    except Exception:
+        pass
+    time.sleep(0.6)
+    if not profile_url_matches(page.url, person):
+        print("  відкрилась не та сторінка, повертаюсь")
+        page.goto(canonical_profile_url(person), wait_until="domcontentloaded", timeout=45000)
+        time.sleep(0.6)
+    if not profile_url_matches(page.url, person):
+        person.fb_gender, person.fb_gender_note = "male", "не вказана"
+        print("  не зміг відкрити сторінку людини, стать лишаю чоловічою")
+        print(f"  {gender_source_label(person)}")
+        return
+    apply_gender_from_page(page, person)
+    if person.fb_gender_note != "з профілю":
+        for label in ("Інформація", "About", "Особиста інформація", "Про себе", "Contact and basic info"):
+            if not profile_url_matches(page.url, person):
+                break
+            link = page.get_by_role("tab", name=label, exact=True)
+            try:
+                if link.count() > 0 and link.first.is_visible():
+                    link.first.click()
+                    time.sleep(0.8)
+                    if not profile_url_matches(page.url, person):
+                        person.fb_gender, person.fb_gender_note = "male", "не вказана"
+                        print("  вкладка відкрила іншу сторінку, стать з неї не беру")
+                        break
+                    apply_gender_from_page(page, person)
+                    if person.fb_gender_note == "з профілю":
+                        break
+            except Exception:
+                continue
+    print(f"  {gender_source_label(person)}")
+
+
+def chat_matches_person(page, person):
+    if profile_url_matches(page.url, person):
+        return True
+    if option_matches(page.title() or "", person.name):
+        return True
+    surname = person.name.split()[-1]
+    if surname and conversation_has_marker(page, surname):
+        return True
+    return recipient_matches(page, person.name) == "ok"
+
+
+def open_chat(page, person, pin_callback=None):
+    direct = thread_link_from_profile(page)
+    if person.key.startswith("id:") and direct and person.key[3:] not in direct:
+        direct = None
+    box = None
+    if click_message_button(page):
+        print("  відкриваю чат")
+        box = wait_composer(
+            page, timeout=12, person=person, trust_widget=True, pin_callback=pin_callback
+        )
+    if box and not chat_matches_person(page, person):
+        print("  відкрився інший чат")
+        box = None
+    if not box:
+        fallback = direct or thread_url(person)
+        if not fallback:
+            return None
+        print("  відкриваю чат за посиланням")
+        page.goto(fallback, wait_until="domcontentloaded", timeout=45000)
+        box = wait_composer(page, timeout=15, person=person, pin_callback=pin_callback)
+        if box and not chat_matches_person(page, person):
+            print("  відкрився інший чат")
+            return None
+    return box
+
+
+def open_composer(page, person, pin_callback=None):
+    close_chat(page)
+    open_profile(page, person)
+    box = open_chat(page, person, pin_callback=pin_callback)
+    if not box:
+        print("  повертаюсь на сторінку людини")
+        page.goto(canonical_profile_url(person), wait_until="domcontentloaded", timeout=45000)
+        time.sleep(0.6)
+        box = open_chat(page, person, pin_callback=pin_callback)
+    if not box:
+        if chat_locked(page):
+            return None, "чат недоступний, людина ще не заходила в Messenger"
+        return None, "поле вводу не з'явилось"
+    match = recipient_matches(page, person.name)
+    if match == "mismatch":
+        return None, f"у шапці інше ім'я ({page.title()})"
+    if match == "unknown":
+        print(f"  не звірив ім'я в шапці ({page.title()}), пишу в відкритий чат")
+    return box, None
+
+
+def send_one_detailed(
+    page, person, dry_run=False, templates=None, pin_callback=None
+) -> tuple[bool, str, str]:
+    """Відправляє привітання і повертає (ok, reason, screenshot_path)."""
+    try:
+        box, reason = open_composer(page, person, pin_callback=pin_callback)
+        text = render(person.greeting, person.fb_gender, templates=templates)
+        print(" ", text.split("\n")[0])
+        if reason:
+            print("  FAIL:", reason)
+            shot_path = shot(page, person)
+            return False, reason, shot_path
+        if dry_run:
+            print("  поле є, повідомлення не відправляю")
+            return True, "", ""
+        if not put_text(page, box, text):
+            msg = "текст не ліг у поле, Enter не тисну"
+            print(f"  FAIL: {msg}")
+            shot_path = shot(page, person)
+            return False, msg, shot_path
+        if push_send(page, box, text, person):
+            print("  підтверджено в чаті")
+            return True, "", ""
+        try:
+            still_there = messages_match(read_box(box), text)
+        except Exception:
+            still_there = False
+        if still_there:
+            print("  текст лишився в полі, набираю ще раз")
+            if replace_with_typing(page, box, text) and push_send(page, box, text, person):
+                print("  підтверджено в чаті")
+                return True, "", ""
+        msg = "у відкритому чаті цього повідомлення немає"
+        print(f"  FAIL: {msg}")
+        shot_path = shot(page, person)
+        return False, msg, shot_path
+    except Exception as exc:
+        print("  FAIL:", exc)
+        shot_path = shot(page, person)
+        return False, str(exc), shot_path
+    finally:
+        close_chat(page)
+
+
+def send_one(page, person, dry_run=False, templates=None, pin_callback=None) -> bool:
+    ok, _reason, _shot_path = send_one_detailed(
+        page,
+        person,
+        dry_run=dry_run,
+        templates=templates,
+        pin_callback=pin_callback,
+    )
+    return ok
+
+
+def gender_word(gender):
+    return "жіноче" if gender == "female" else "чоловіче"
+
+
+def gender_source_label(person):
+    if person.fb_gender == "female":
+        return "жіноче, з профілю"
+    if person.fb_gender_note == "з профілю":
+        return "чоловіче, з профілю"
+    return "чоловіче, стать не вказана"
+
+
+def show_plan(sendable, skipped):
+    sure = [item for item in sendable if item[1].greeting.confidence == "sure"]
+    check = [item for item in sendable if item[1].greeting.confidence != "sure"]
+    print()
+    if sure:
+        print("Впевнені, зараз вітаю:")
+        for idx, person in sure:
+            source = " · переклад" if person.greeting.how == "переклад" else ""
+            print(f"  {idx}. {person.name} → {person.greeting.vocative}{source}")
+    if check:
+        print()
+        print("Теж вітаю, ім'я зібране за правилом:")
+        for idx, person in check:
+            print(
+                f"  {idx}. {person.name} → {person.greeting.vocative} · {person.greeting.how}"
+            )
+    if skipped:
+        print()
+        print("Без кириличного імені, пропускаю:")
+        for person in skipped:
+            print(f"  — {person.name}")
+    print()
+
+
+def run_birthday_job(
+    dry_run: bool = False,
+    on_progress: Callable[[str], None] | None = None,
+    pin_callback: Callable[[str], str | None] | None = None,
+) -> BotRunReport:
+    """Головна функція запуску для Telegram-бота (preview або відправка привітань)."""
+    started = time.time()
+
+    def notify(msg: str) -> None:
+        if on_progress is not None:
+            try:
+                on_progress(msg)
+            except Exception:
+                pass
+
+    try:
+        templates = load_greetings(GREETINGS_FILE)
+    except Exception as exc:
+        return BotRunReport(
+            ok=False,
+            error=str(exc),
+            duration_sec=int(time.time() - started),
+        )
+
+    try:
+        from playwright.sync_api import sync_playwright
+    except ModuleNotFoundError:
+        return BotRunReport(
+            ok=False,
+            error="Playwright не знайдено в поточному Python.",
+            duration_sec=int(time.time() - started),
+        )
+
+    cleanup_chrome_locks()
+    overrides = load_overrides()
+    today_str = date.today().strftime("%Y%%2F%m%%2F%d")
+    birthday_url = (
+        "https://www.facebook.com/events/birthdays/"
+        f"?extra_data[start_date]={today_str}&extra_data[notif_type]=birthday_reminder&ref=notif"
+    )
+
+    pin_asked = False
+
+    def single_pin_callback(shot_path: str) -> str | None:
+        nonlocal pin_asked
+        if pin_asked or pin_callback is None:
+            return None
+        pin_asked = True
+        return pin_callback(shot_path)
+
+    effective_pin_cb = single_pin_callback if pin_callback is not None else None
+
+    notify("🔍 Перевіряю іменинників у Facebook...")
+    with sync_playwright() as p:
+        context = launch_browser_context(p)
+        try:
+            page = context.new_page()
+            page.set_default_timeout(20000)
+            page.goto("https://www.facebook.com", wait_until="domcontentloaded")
+            time.sleep(1.5)
+            if needs_login(page):
+                os.makedirs(FAIL_DIR, exist_ok=True)
+                login_shot = os.path.join(FAIL_DIR, "login_required.png")
+                try:
+                    page.screenshot(path=login_shot)
+                except Exception:
+                    login_shot = ""
+                return BotRunReport(
+                    ok=False,
+                    needs_login=True,
+                    login_screenshot=login_shot,
+                    error="Сесія Facebook не активна. Виконайте вхід через start_vnc_login.sh.",
+                    duration_sec=int(time.time() - started),
+                )
+
+            page.goto(birthday_url, wait_until="domcontentloaded", timeout=45000)
+            try:
+                people = collect_people(page)
+            except Exception as exc:
+                return BotRunReport(
+                    ok=False,
+                    error=f"Не бачу список іменинників на сьогодні: {exc}",
+                    duration_sec=int(time.time() - started),
+                )
+
+            state = load_sent()
+            total_found = len(people)
+            already_sent_count = 0
+            pending: list[Person] = []
+            skipped_names: list[str] = []
+            results: list[PersonResult] = []
+
+            for person in people:
+                if already_sent(state, person):
+                    already_sent_count += 1
+                    continue
+                person.greeting = resolve_first(person.first, overrides)
+                if person.greeting is None:
+                    skipped_names.append(person.name)
+                    results.append(
+                        PersonResult(
+                            name=person.name,
+                            vocative="",
+                            gender="male",
+                            gender_note="не вказана",
+                            how="",
+                            confidence="check",
+                            status="skipped",
+                            reason="без кириличного імені",
+                        )
+                    )
+                else:
+                    pending.append(person)
+
+            notify(
+                f"📋 Знайдено сьогодні: {total_found} "
+                f"(вже привітано: {already_sent_count}, до роботи: {len(pending)})"
+            )
+
+            if not pending:
+                return BotRunReport(
+                    ok=True,
+                    total_found=total_found,
+                    already_sent_count=already_sent_count,
+                    sent_count=0,
+                    failed_count=0,
+                    skipped_names=skipped_names,
+                    results=results,
+                    duration_sec=int(time.time() - started),
+                )
+
+            if dry_run:
+                for idx, person in enumerate(pending, start=1):
+                    notify(f"👀 Перевіряю профіль {idx}/{len(pending)}: {person.name}...")
+                    try:
+                        open_profile(page, person)
+                    except Exception:
+                        person.fb_gender, person.fb_gender_note = "male", "не вказана"
+                    results.append(
+                        PersonResult(
+                            name=person.name,
+                            vocative=person.greeting.vocative,
+                            gender=person.fb_gender,
+                            gender_note=person.fb_gender_note,
+                            how=person.greeting.how,
+                            confidence=person.greeting.confidence,
+                            status="preview",
+                        )
+                    )
+                return BotRunReport(
+                    ok=True,
+                    total_found=total_found,
+                    already_sent_count=already_sent_count,
+                    sent_count=0,
+                    failed_count=0,
+                    skipped_names=skipped_names,
+                    results=results,
+                    duration_sec=int(time.time() - started),
+                )
+
+            sent_count = 0
+            failed_count = 0
+            for idx, person in enumerate(pending, start=1):
+                notify(
+                    f"✍️ Вітаю {idx}/{len(pending)}: {person.name} "
+                    f"({person.greeting.vocative})..."
+                )
+                sent_ok, reason, shot_path = send_one_detailed(
+                    page,
+                    person,
+                    dry_run=False,
+                    templates=templates,
+                    pin_callback=effective_pin_cb,
+                )
+                if sent_ok:
+                    remember_sent(state, person)
+                    sent_count += 1
+                    results.append(
+                        PersonResult(
+                            name=person.name,
+                            vocative=person.greeting.vocative,
+                            gender=person.fb_gender,
+                            gender_note=person.fb_gender_note,
+                            how=person.greeting.how,
+                            confidence=person.greeting.confidence,
+                            status="sent",
+                        )
+                    )
+                else:
+                    failed_count += 1
+                    results.append(
+                        PersonResult(
+                            name=person.name,
+                            vocative=person.greeting.vocative,
+                            gender=person.fb_gender,
+                            gender_note=person.fb_gender_note,
+                            how=person.greeting.how,
+                            confidence=person.greeting.confidence,
+                            status="failed",
+                            reason=reason,
+                            screenshot_path=shot_path,
+                        )
+                    )
+                if idx < len(pending):
+                    time.sleep(random.randint(3, 5))
+
+            return BotRunReport(
+                ok=True,
+                total_found=total_found,
+                already_sent_count=already_sent_count,
+                sent_count=sent_count,
+                failed_count=failed_count,
+                skipped_names=skipped_names,
+                results=results,
+                duration_sec=int(time.time() - started),
+            )
+        finally:
+            context.close()
+
+
+def main(dry_run=False):
+    templates = load_greetings(GREETINGS_FILE)
+    print("Шаблони привітань завантажено з greetings.txt")
+
+    try:
+        from playwright.sync_api import sync_playwright
+    except ModuleNotFoundError:
+        print("Playwright не знайдено в поточному Python.")
+        print("Встановіть playwright або запустіть з віртуального середовища.")
+        return
+
+    cleanup_chrome_locks()
+    overrides = load_overrides()
+    today_str = date.today().strftime("%Y%%2F%m%%2F%d")
+    birthday_url = (
+        "https://www.facebook.com/events/birthdays/"
+        f"?extra_data[start_date]={today_str}&extra_data[notif_type]=birthday_reminder&ref=notif"
+    )
+
+    with sync_playwright() as p:
+        context = launch_browser_context(p)
+        try:
+            page = context.new_page()
+            page.set_default_timeout(20000)
+            page.goto("https://www.facebook.com", wait_until="domcontentloaded")
+            time.sleep(1.5)
+            if needs_login(page):
+                if dry_run or not (sys.stdin and sys.stdin.isatty()):
+                    print("Потрібен вхід у Facebook. Запусти скрипт і залогінься один раз.")
+                    return
+                print("Потрібен вхід у Facebook у вікні браузера.")
+                input("Залогінься і натисни Enter ")
+            else:
+                print("Сесія Facebook вже є, продовжую.")
+            if dry_run:
+                print("Перевірка: повідомлення не відправляються.")
+
+            page.goto(birthday_url, wait_until="domcontentloaded", timeout=45000)
+            try:
+                people = collect_people(page)
+            except Exception as exc:
+                print("Не бачу список іменинників на сьогодні:", exc)
+                return
+            state = load_sent()
+            pending = []
+            skipped = []
+            for person in people:
+                if already_sent(state, person):
+                    continue
+                person.greeting = resolve_first(person.first, overrides)
+                if person.greeting is None:
+                    skipped.append(person)
+                else:
+                    pending.append(person)
+
+            print(f"Знайдено сьогодні: {len(people)}. Ще не вітав: {len(pending) + len(skipped)}.")
+            sendable = list(enumerate(pending, start=1))
+            show_plan(sendable, skipped)
+            targets = [person for _idx, person in sendable]
+            if not targets:
+                print("Нікого вітати.")
+                return
+
+            started = time.time()
+            for idx, person in enumerate(targets, start=1):
+                print(f"Пишу: {person.name}")
+                sent_ok = send_one(page, person, dry_run=dry_run, templates=templates)
+                if sent_ok and not dry_run:
+                    remember_sent(state, person)
+                if idx < len(targets):
+                    time.sleep(random.randint(3, 5))
+            spent = int(time.time() - started)
+            print(f"Готово за {spent} с")
+        finally:
+            context.close()
+
+
+def check_names():
+    fails = 0
+
+    def expect(first, vocative, gender, confidence):
+        nonlocal fails
+        greeting = resolve_first(first, {})
+        if greeting is None:
+            print(f"FAIL {first}: немає звертання")
+            fails += 1
+            return
+        if greeting.vocative != vocative or greeting.gender != gender or greeting.confidence != confidence:
+            print(
+                f"FAIL {first}: {greeting.vocative}/{greeting.gender}/{greeting.confidence}"
+                f" != {vocative}/{gender}/{confidence}"
+            )
+            fails += 1
+        if LAT_RE.search(greeting.vocative) or LAT_RE.search(render(greeting)):
+            print(f"FAIL {first}: латиниця в тексті")
+            fails += 1
+
+    cases = [
+        ("Sergey", "Серьожо", "male", "sure"),
+        ("Serhii", "Серьожо", "male", "sure"),
+        ("Анастасія", "Настю", "female", "sure"),
+        ("Anastasia", "Настю", "female", "sure"),
+        ("Anastasiia", "Настю", "female", "sure"),
+        ("Yulia", "Юлю", "female", "sure"),
+        ("Юлия", "Юлю", "female", "sure"),
+        ("Alexander", "Сашо", "male", "sure"),
+        ("Oleksandr", "Сашо", "male", "sure"),
+        ("Michael", "Мішо", "male", "sure"),
+        ("Christina", "Крістіно", "female", "sure"),
+        ("Khrystyna", "Христино", "female", "sure"),
+        ("Mykola", "Колю", "male", "sure"),
+        ("Коля", "Колю", "male", "sure"),
+        ("Ivan", "Ваню", "male", "sure"),
+        ("Nadia", "Надю", "female", "sure"),
+        ("Natalia", "Наташо", "female", "sure"),
+        ("Oksana", "Оксано", "female", "sure"),
+        ("Тетяна", "Таню", "female", "sure"),
+        ("Ілля", "Ілле", "male", "sure"),
+        ("Микита", "Микито", "male", "sure"),
+        ("Марія", "Машо", "female", "sure"),
+        ("Євген", "Женю", "male", "sure"),
+        ("Софія", "Софіє", "female", "sure"),
+        ("Вікторія", "Віко", "female", "sure"),
+        ("Олег", "Олегу", "male", "sure"),
+        ("Петро", "Петре", "male", "sure"),
+        ("Андрій", "Андрію", "male", "sure"),
+        ("Andrii", "Андрію", "male", "sure"),
+        ("Зеновій", "Зеновію", "male", "check"),
+        ("Женя", "Женю", "female", "check"),
+        ("Саша", "Сашо", "female", "check"),
+        ("John", "Джоне", "male", "sure"),
+        ("Sarah", "Саро", "female", "sure"),
+        ("James", "Джеймсе", "male", "sure"),
+        ("David", "Девіде", "male", "sure"),
+        ("Kate", "Кейт", "female", "sure"),
+        ("Christopher", "Крістофере", "male", "sure"),
+        ("Ann", "Аню", "female", "sure"),
+    ]
+    for first, vocative, gender, confidence in cases:
+        expect(first, vocative, gender, confidence)
+
+    quinn = resolve_first("Quinn", {})
+    if quinn is None or not is_cyrillic_name(quinn.vocative) or quinn.confidence != "sure":
+        print(f"FAIL Quinn: {quinn}")
+        fails += 1
+    if resolve_first("Christina", {}).gender != "female":
+        fails += 1
+
+    for lemma, entry in LEXICON.items():
+        said = spoken_form(entry)
+        if not is_cyrillic_name(said):
+            print(f"FAIL словник {lemma}: {said}")
+            fails += 1
+    for src, lemma in ALIASES.items():
+        if lemma not in LEXICON:
+            print(f"FAIL alias {src} → {lemma}")
+            fails += 1
+
+    male = render(resolve_first("Sergey", {}))
+    female = render(resolve_first("Анастасія", {}))
+    if not male.startswith("Серьожо, з твоїм днем "):
+        print("FAIL чоловічий текст")
+        fails += 1
+    if not female.startswith("Настю, з твоїм днем!"):
+        print("FAIL жіночий текст")
+        fails += 1
+    anastasia = resolve_first("Анастасія", {})
+    if "з твоїм днем!" in render(anastasia, "male").split("\n")[0]:
+        print("FAIL без статі в профілі має йти чоловічий текст")
+        fails += 1
+    if not render(anastasia, "female").startswith("Настю, з твоїм днем!"):
+        print("FAIL жіноча стать з профілю")
+        fails += 1
+
+    # Перевірки parse_greetings_text та load_greetings
+    valid_raw = (
+        "# Коментар до першої секції\n\n"
+        "[ЧОЛОВІКИ]\n"
+        "Привіт, {name}!\n"
+        "Чоловічий текст.\n\n"
+        "[ЖІНКИ]\n"
+        "Вітаю, {name}!\n"
+        "Жіночий текст.\n"
+    )
+    m_tpl, f_tpl = parse_greetings_text(valid_raw)
+    if m_tpl != "Привіт, {name}!\nЧоловічий текст." or f_tpl != "Вітаю, {name}!\nЖіночий текст.":
+        print("FAIL parse_greetings_text валідний файл")
+        fails += 1
+
+    bom_crlf_raw = (
+        "\ufeff  [ чоловіки ]  \r\n"
+        "Привіт, {name}!\r\n"
+        "\r\n"
+        "  [ жінки ]  \r\n"
+        "Вітаю, {name}!\r\n"
+    )
+    m_bom, f_bom = parse_greetings_text(bom_crlf_raw)
+    if m_bom != "Привіт, {name}!" or f_bom != "Вітаю, {name}!":
+        print("FAIL parse_greetings_text BOM та CRLF")
+        fails += 1
+
+    reversed_raw = "[ЖІНКИ]\nЖіночий {name}\n\n[ЧОЛОВІКИ]\nЧоловічий {name}\n"
+    m_rev, f_rev = parse_greetings_text(reversed_raw)
+    if m_rev != "Чоловічий {name}" or f_rev != "Жіночий {name}":
+        print("FAIL parse_greetings_text зворотний порядок секцій")
+        fails += 1
+
+    invalid_cases = [
+        ("без {name}", "[ЧОЛОВІКИ]\nБез імені\n[ЖІНКИ]\nВітаю, {name}\n"),
+        ("без [ЖІНКИ]", "[ЧОЛОВІКИ]\nВітаю, {name}\n"),
+        ("дублікат [ЧОЛОВІКИ]", "[ЧОЛОВІКИ]\nА {name}\n[ЧОЛОВІКИ]\nБ {name}\n[ЖІНКИ]\nВ {name}\n"),
+        ("невідомий плейсхолдер", "[ЧОЛОВІКИ]\n{name} {wrong}\n[ЖІНКИ]\n{name}\n"),
+    ]
+    for label, bad_raw in invalid_cases:
+        try:
+            parse_greetings_text(bad_raw)
+            print(f"FAIL parse_greetings_text не впіймав помилку: {label}")
+            fails += 1
+        except ValueError:
+            pass
+
+    try:
+        loaded_templates = load_greetings(GREETINGS_FILE)
+        rendered_m = render(resolve_first("Sergey", {}), "male", templates=loaded_templates)
+        rendered_f = render(resolve_first("Анастасія", {}), "female", templates=loaded_templates)
+        if not rendered_m.startswith("Серьожо, з твоїм днем "):
+            print("FAIL load_greetings чоловічий рендер")
+            fails += 1
+        if not rendered_f.startswith("Настю, з твоїм днем!"):
+            print("FAIL load_greetings жіночий рендер")
+            fails += 1
+    except Exception as exc:
+        print(f"FAIL load_greetings({GREETINGS_FILE}): {exc}")
+        fails += 1
+
+    # Перевірки save_greetings (у тимчасовий файл у /tmp)
+    tmp_root = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()
+    with tempfile.TemporaryDirectory(dir=tmp_root) as tmp_dir:
+        tmp_greetings = os.path.join(tmp_dir, "greetings.txt")
+        saved_m, saved_f = save_greetings(
+            "  Привіт, {name}!\nГарного дня!  ",
+            "  Вітаю, {name}!\nКвітни!  ",
+            path=tmp_greetings,
+        )
+        if saved_m != "Привіт, {name}!\nГарного дня!" or saved_f != "Вітаю, {name}!\nКвітни!":
+            print("FAIL save_greetings повернув некоректні шаблони")
+            fails += 1
+        if os.path.exists(tmp_greetings + ".tmp"):
+            print("FAIL save_greetings лишив тимчасовий файл .tmp")
+            fails += 1
+        reloaded_m, reloaded_f = load_greetings(tmp_greetings)
+        if (reloaded_m, reloaded_f) != (saved_m, saved_f):
+            print("FAIL save_greetings / load_greetings не збігаються")
+            fails += 1
+
+        for bad_label, bad_male, bad_female in (
+            ("порожній чоловічий", "   ", "Вітаю, {name}!"),
+            ("немає {name}", "Привіт!", "Вітаю, {name}!"),
+            ("биті дужки", "Привіт, {name} {foo}!", "Вітаю, {name}!"),
+        ):
+            try:
+                save_greetings(bad_male, bad_female, path=tmp_greetings)
+                print(f"FAIL save_greetings пропустив помилку: {bad_label}")
+                fails += 1
+            except ValueError:
+                pass
+        after_bad_m, after_bad_f = load_greetings(tmp_greetings)
+        if (after_bad_m, after_bad_f) != (saved_m, saved_f):
+            print("FAIL save_greetings зіпсував файл при невалідних даних")
+            fails += 1
+
+    # Перевірки BotRunReport та PersonResult
+    p_res = PersonResult(
+        name="Сергій Коваленко",
+        vocative="Серьожо",
+        gender="male",
+        gender_note="з профілю",
+        how="словник",
+        confidence="sure",
+        status="sent",
+    )
+    if p_res.reason != "" or p_res.screenshot_path != "":
+        print("FAIL PersonResult дефолтні поля")
+        fails += 1
+    rep_a = BotRunReport(ok=True, total_found=2, sent_count=1, results=[p_res], skipped_names=["John"])
+    rep_b = BotRunReport(ok=False, needs_login=True, error="login")
+    if rep_a.results is rep_b.results or rep_a.skipped_names is rep_b.skipped_names:
+        print("FAIL BotRunReport спільні default_factory списки")
+        fails += 1
+    if rep_b.results or rep_b.skipped_names or not rep_b.needs_login:
+        print("FAIL BotRunReport початкові значення")
+        fails += 1
+    if try_submit_pin(None, "abc"):
+        print("FAIL try_submit_pin прийняв нецифровий рядок")
+        fails += 1
+
+    gender_samples = [
+        ("Стать\nЖінка", "female"),
+        ("Gender\nFemale", "female"),
+        ("Gender: Female", "female"),
+        ("Пол\nЖенщина", "female"),
+        ("Стать\nЧоловік", "male"),
+        ("Стать\nЧоловіча", "male"),
+        ("Стать\nЖіноча", "female"),
+        ("Gender\nMale", "male"),
+        ("Пол\nМужчина", "male"),
+        ("Стать\nНебінарна", None),
+        ("Про себе\nлюблю слово стать у тексті", None),
+        ("", None),
+    ]
+    for sample, expected in gender_samples:
+        got = parse_gender_from_about(sample)
+        if got != expected:
+            print(f"FAIL стать {sample!r}: {got} != {expected}")
+            fails += 1
+
+    samples = [
+        ("https://www.facebook.com/sergey.kovalenko?ref=1", "user:sergey.kovalenko"),
+        ("/profile.php?id=643316551912794", "id:643316551912794"),
+        ("https://www.facebook.com/people/Anastasia-Khalevska/100001/", "id:100001"),
+        ("https://www.facebook.com/messages/t/123", None),
+        ("https://www.facebook.com/events/birthdays/", None),
+    ]
+    for href, key in samples:
+        parsed = parse_profile(href)
+        got = parsed[1] if parsed else None
+        if got != key:
+            print(f"FAIL url {href}: {got} != {key}")
+            fails += 1
+
+    dasha = Person(
+        name="Даша Панченко",
+        first="Даша",
+        profile_url="https://www.facebook.com/profile.php?id=100022766205271",
+        key="id:100022766205271",
+    )
+    if "sk=" in about_url(dasha) or "100022766205271" not in about_url(dasha):
+        print("FAIL about id веде на вкладку залогіненого")
+        fails += 1
+    if profile_url_matches("https://www.facebook.com/O.Nagorniy/directory_personal_details", dasha):
+        print("FAIL моя сторінка збіглась із Дашею")
+        fails += 1
+    if not profile_url_matches("https://www.facebook.com/profile.php?id=100022766205271", dasha):
+        print("FAIL чистий id Даші не збігся")
+        fails += 1
+    nastya = Person(
+        name="Настя Рейн",
+        first="Настя",
+        profile_url="https://www.facebook.com/NansyRein",
+        key="user:nansyrein",
+    )
+    if not profile_url_matches("https://www.facebook.com/NansyRein/directory_contact_info", nastya):
+        print("FAIL сторінка Насті не збіглась")
+        fails += 1
+
+    held = "Настю, з твоїм днем! 🥳\nБажаю, щоб цей рік був про тебе"
+    if outgoing_marker(held) != "Настю, з твоїм днем":
+        print("FAIL маркер Анастасії", outgoing_marker(held))
+        fails += 1
+    dasha_text = "Дашо, з твоїм днем 🥳\nБажаю, щоб цей рік приніс більше хороших людей"
+    if outgoing_marker(dasha_text) != "Дашо, з твоїм днем":
+        print("FAIL маркер Даші", outgoing_marker(dasha_text))
+        fails += 1
+    if delivery_confirmed(held, held, True):
+        print("FAIL текст ще в полі, а відправка вже підтверджена")
+        fails += 1
+    if delivery_confirmed(held + "\n", held, True):
+        print("FAIL зайвий перенос після Enter прийнято за відправку")
+        fails += 1
+    if delivery_confirmed("", held, False):
+        print("FAIL порожнє поле без рядка в списку чатів")
+        fails += 1
+    if not delivery_confirmed("Aa", held, True):
+        print("FAIL очищене поле і рядок у списку чатів")
+        fails += 1
+    if not delivery_confirmed("Aa", held, True, on_thread=False):
+        print("FAIL рядок у списку чатів не підтвердив віджет")
+        fails += 1
+    namesakes = [
+        "Андрій Литовченко\nandrijlitovcenko",
+        "Андрій Литовченко\nЖиве у Київ",
+        "Андрій Литовченко\nНавчався у КНУТД",
+    ]
+    if unique_match(namesakes, "Андрій Литовченко") is not None:
+        print("FAIL кілька Андріїв прийнято за одну людину")
+        fails += 1
+    if not is_locked_banner("Andrew can't access this chat yet"):
+        print("FAIL не впізнав заблокований чат")
+        fails += 1
+    if not is_locked_banner("Irina can't access this chat yet. You'll be able to send messages when Irina next logs into Messenger."):
+        print("FAIL не впізнав чат Ірини")
+        fails += 1
+    if is_locked_banner("Лєно, з твоїм днем"):
+        print("FAIL привітання прийняте за заблокований чат")
+        fails += 1
+    if unique_match(["Андрій Литовченко"], "Андрій Литовченко") != "Андрій Литовченко":
+        print("FAIL єдиний збіг у «Кому» відкинуто")
+        fails += 1
+    if is_send_button("Надіслати вподобайку") or is_send_button("Send a like"):
+        print("FAIL лайк прийнято за кнопку відправки")
+        fails += 1
+    if not is_send_button("Надіслати"):
+        print("FAIL кнопка «Надіслати» відкинута")
+        fails += 1
+    if option_matches("Даша", "Даша Панченко"):
+        print("FAIL у «Кому» вистачило самого імені")
+        fails += 1
+    if not option_matches("Даша Панченко", "Даша Панченко"):
+        print("FAIL повне ім'я не збіглось у «Кому»")
+        fails += 1
+    if not option_matches("Анастасія Терещук", "Анастасія Терещук"):
+        print("FAIL Анастасія не збіглась у «Кому»")
+        fails += 1
+
+    if good_display_name("Написати повідомлення"):
+        print("FAIL кнопка пройшла як ім'я")
+        fails += 1
+    if not good_display_name("Анастасія Халецька"):
+        print("FAIL нормальне ім'я відсіяне")
+        fails += 1
+
+    if fails:
+        print(f"{fails} failed")
+        return 1
+    print(f"ok, {len(cases)} імен")
+    return 0
+
+
+if __name__ == "__main__":
+    setup_console()
+    if "--check" in sys.argv:
+        raise SystemExit(check_names())
+    exit_code = 0
+    try:
+        main(dry_run="--dry-run" in sys.argv)
+    except Exception as exc:
+        print(f"\nПомилка: {exc}")
+        exit_code = 1
+    if exit_code:
+        raise SystemExit(exit_code)

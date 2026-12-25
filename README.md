@@ -59,3 +59,13 @@ python3 birthday_bot_v4.py --dry-run
 # Звичайний запуск
 python3 birthday_bot_v4.py
 ```
+
+---
+
+## Хмарна версія з Telegram-пультом для iPhone (`telegram-cloud/`)
+
+Автономна версія для роботи 24/7 на сервері **Ubuntu 24.04 LTS у Google Cloud Compute Engine** (`e2-micro` + `20 GB Balanced Persistent Disk`) з керуванням прямо з iPhone через приватного Telegram-бота.
+
+- **Покроковий посібник із розгортання**: [`telegram-cloud/GUIDE_GOOGLE_CLOUD.md`](telegram-cloud/GUIDE_GOOGLE_CLOUD.md)
+- **Швидкий старт на сервері**: [`telegram-cloud/setup_ubuntu.sh`](telegram-cloud/setup_ubuntu.sh)
+- **Одноразовий захищений вхід у Facebook (noVNC через SSH-тунель)**: [`telegram-cloud/start_vnc_login.sh`](telegram-cloud/start_vnc_login.sh)

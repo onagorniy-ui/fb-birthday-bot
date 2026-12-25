@@ -18,3 +18,14 @@
 !.github/
 !.github/workflows/
 !.github/workflows/build-windows.yml
+
+# Хмарна версія (Ubuntu + Telegram-бот)
+!telegram-cloud/
+!telegram-cloud/birthday_bot_cloud.py
+!telegram-cloud/telegram_bot.py
+!telegram-cloud/greetings.txt
+!telegram-cloud/requirements.txt
+!telegram-cloud/.env.example
+!telegram-cloud/setup_ubuntu.sh
+!telegram-cloud/start_vnc_login.sh
+!telegram-cloud/GUIDE_GOOGLE_CLOUD.md
