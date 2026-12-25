@@ -2300,7 +2300,7 @@ def open_profile(page, person):
         and first_clean not in UNSURE_FIRST
     )
     start_url = canonical_profile_url(person) if gender_known_from_name else about_url(person)
-    goto_page(page, start_url, timeout=16000)
+    goto_page(page, start_url, timeout=50000)
     try:
         page.wait_for_selector('[role="main"]', timeout=8000)
     except Exception:
@@ -2308,7 +2308,7 @@ def open_profile(page, person):
     time.sleep(1.5)
     if not profile_url_matches(page.url, person):
         print("  відкрилась не та сторінка, повертаюсь")
-        goto_page(page, canonical_profile_url(person), timeout=16000)
+        goto_page(page, canonical_profile_url(person), timeout=50000)
         time.sleep(1.5)
     if not profile_url_matches(page.url, person):
         person.fb_gender, person.fb_gender_note = fallback_gender(person)
@@ -2449,6 +2449,10 @@ def send_one_detailed(
     finally:
         close_chat(page)
         close_extra_pages(page)
+        try:
+            page.goto("about:blank", timeout=5000)
+        except Exception:
+            pass
 
 
 def send_one(page, person, dry_run=False, templates=None, pin_callback=None) -> bool:
@@ -2653,6 +2657,12 @@ def run_birthday_job(
                     results=results,
                     duration_sec=int(time.time() - started),
                 )
+
+            try:
+                page.goto("about:blank", timeout=5000)
+                time.sleep(2.5)
+            except Exception:
+                pass
 
             sent_count = 0
             failed_count = 0
