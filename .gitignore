@@ -4,7 +4,6 @@
 # Основні файли в корені (macOS версія та документація)
 !.gitignore
 !README.md
-!birthday_bot_v3.py
 !birthday_bot_v4.py
 
 # Версія для Windows 11
