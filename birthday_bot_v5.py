@@ -383,6 +383,13 @@ LOCKED_RE = re.compile(
     r"коли .+ зайде в Messenger|когда .+ зайдет в Messenger",
     re.I,
 )
+RESTRICTED_RE = re.compile(
+    r"подтвердить личность|как подтвердить личность|"
+    r"підтвердити особу|підтвердьте особу|confirm your identity|"
+    r"действия ограничены из-за подозрительной активности|"
+    r"дії обмежено через підозрілу активність",
+    re.I,
+)
 PIN_RE = re.compile(r"PIN-код|пін-код|пин-код|Enter your PIN|введіть PIN|введи PIN|введите PIN", re.I)
 SEARCH_RE = re.compile(r"пошук|поиск|search|шукати|искать", re.I)
 TO_RE = re.compile(r"кому|^to\b|отримувач|recipient", re.I)
@@ -401,7 +408,7 @@ COMPOSER_SELECTORS = [
     'div[contenteditable="true"][role="textbox"]',
 ]
 BAD_COMPOSER_RE = re.compile(
-    r"коментар|комментар|comment|відповід|ответ|reply|"
+    r"комент|коммент|comment|відповід|ответ|reply|"
     r"що у вас на думці|о чем вы думаете|what.?s on your mind",
     re.I,
 )
@@ -453,6 +460,10 @@ class Person:
     greeting: Greeting | None = None
     fb_gender: str = "male"
     fb_gender_note: str = "не вказана"
+
+
+class AccountRestrictedError(RuntimeError):
+    """Facebook тимчасово обмежив дії і просить підтвердити особу."""
 
 
 def cap_name(name):
@@ -1043,16 +1054,27 @@ def already_sent(state, person):
 
 def remember_sent(state, person):
     state["sent"].append({"key": person.key, "name": person.name})
-    with open(SENT_FILE, "w", encoding="utf-8") as fh:
+    tmp_path = f"{SENT_FILE}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
         json.dump(state, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, SENT_FILE)
 
 
 def cleanup_chrome_locks(profile_dir=PROFILE_DIR):
-    for lock_file in ["SingletonLock", "SingletonCookie", "SingletonSocket"]:
+    warned = False
+    for lock_file in ["SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile"]:
         path = os.path.join(profile_dir, lock_file)
         if os.path.exists(path):
-            os.remove(path)
-            print(f"прибрав блокування Chrome: {lock_file}")
+            try:
+                os.remove(path)
+                print(f"прибрав блокування Chrome: {lock_file}")
+            except OSError:
+                if not warned:
+                    print(
+                        "Увага: профіль браузера зайнятий іншим вікном. "
+                        "Якщо браузер не відкриється — закрий вікна Chrome цього профілю."
+                    )
+                    warned = True
 
 
 def parse_profile(href):
@@ -1196,102 +1218,135 @@ def close_extra_pages(page):
         pass
 
 
+CLOSE_CHAT_CSS = (
+    '[aria-label*="Закрыть чат" i], '
+    '[aria-label*="Закрити чат" i], '
+    '[aria-label*="Close chat" i]'
+)
+
+
+def chat_widget_open(page) -> bool:
+    try:
+        loc = page.main_frame.locator(CLOSE_CHAT_CSS)
+        count = loc.count()
+        for i in range(min(count, 4)):
+            if loc.nth(i).is_visible():
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def goto_page(page, url, timeout=45000):
     """Відкриває URL у тій самій вкладці; якщо domcontentloaded затримався, але сторінка вже є — продовжує."""
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=timeout)
     except Exception:
         try:
-            if page.locator('[role="main"], [contenteditable="true"], input[name="email"]').count() > 0:
-                print("  сторінка вже відобразилась, продовжую без очікування фонових скриптів")
-                return
+            page.wait_for_selector(
+                '[role="main"], [contenteditable="true"], input[name="email"]',
+                timeout=12000,
+            )
+            print("  сторінка вже відобразилась, продовжую без очікування фонових скриптів")
+            return
         except Exception:
             pass
         raise
 
 
-def click_message_button(page):
+def click_message_button(page, attempts=6):
+    if chat_widget_open(page):
+        return True
     try:
         page.evaluate("window.scrollTo(0, 0)")
     except Exception:
         pass
-    for _ in range(8):
-        roots = []
+    for _ in range(attempts):
+        if chat_widget_open(page):
+            return True
+        root = page
         try:
             mains = page.locator('[role="main"]')
             mcount = mains.count()
             if mcount > 0:
-                roots.append(mains.nth(mcount - 1))
+                root = mains.nth(mcount - 1)
         except Exception:
             pass
-        roots.append(page)
 
-        for root in roots:
-            for role in ("button", "link"):
-                for name in MESSAGE_BUTTON_NAMES:
-                    loc = root.get_by_role(role, name=name, exact=True)
+        for role in ("button", "link"):
+            for name in MESSAGE_BUTTON_NAMES:
+                loc = root.get_by_role(role, name=name, exact=True)
+                try:
+                    count = loc.count()
+                except Exception:
+                    continue
+                for i in range(min(count, 6)):
+                    el = loc.nth(i)
                     try:
-                        count = loc.count()
+                        if el.is_visible():
+                            el.click(timeout=1800)
+                            return True
                     except Exception:
                         continue
-                    for i in range(min(count, 6)):
-                        el = loc.nth(i)
-                        try:
-                            if el.is_visible():
-                                el.click(timeout=4000)
-                                return True
-                        except Exception:
-                            continue
         time.sleep(0.5)
     return False
 
 
+def main_frames(page):
+    return (page.main_frame,)
+
+
 def find_composers(page):
+    main = page.main_frame
+    try:
+        has_any = main.evaluate("() => document.querySelectorAll('[contenteditable=\"true\"]').length > 0")
+        if not has_any:
+            return []
+    except Exception:
+        return []
     labeled = []
     other = []
     seen = set()
-    for frame in page.frames:
-        for sel in COMPOSER_SELECTORS:
-            loc = frame.locator(sel)
-            try:
-                count = loc.count()
-            except Exception:
+    loc = main.locator('[contenteditable="true"]')
+    try:
+        count = loc.count()
+    except Exception:
+        return []
+    for i in range(count):
+        el = loc.nth(i)
+        try:
+            if not el.is_visible():
                 continue
-            for i in range(count):
-                el = loc.nth(i)
-                try:
-                    if not el.is_visible():
-                        continue
-                    label = " ".join(
-                        filter(
-                            None,
-                            [
-                                el.get_attribute("aria-label"),
-                                el.get_attribute("aria-placeholder"),
-                            ],
-                        )
-                    )
-                    if (
-                        SEARCH_RE.search(label or "")
-                        or TO_RE.search(label or "")
-                        or BAD_COMPOSER_RE.search(label or "")
-                    ):
-                        continue
-                    box = el.bounding_box()
-                    key = (
-                        (round(box["x"]), round(box["y"]), round(box["width"]))
-                        if box
-                        else (sel, i, frame.url)
-                    )
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    if GOOD_COMPOSER_RE.search(label or ""):
-                        labeled.append(el)
-                    else:
-                        other.append(el)
-                except Exception:
-                    continue
+            label = " ".join(
+                filter(
+                    None,
+                    [
+                        el.get_attribute("aria-label"),
+                        el.get_attribute("aria-placeholder"),
+                    ],
+                )
+            )
+            if (
+                SEARCH_RE.search(label or "")
+                or TO_RE.search(label or "")
+                or BAD_COMPOSER_RE.search(label or "")
+            ):
+                continue
+            box = el.bounding_box()
+            key = (
+                (round(box["x"]), round(box["y"]), round(box["width"]))
+                if box
+                else ("ce", i, main.url)
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            if GOOD_COMPOSER_RE.search(label or ""):
+                labeled.append(el)
+            else:
+                other.append(el)
+        except Exception:
+            continue
     return list(reversed(labeled)) + list(reversed(other))
 
 
@@ -1302,7 +1357,7 @@ def find_composer(page):
 
 def frames_body_text(page) -> str:
     parts = []
-    for frame in page.frames:
+    for frame in main_frames(page):
         try:
             txt = frame.evaluate("() => (document.body && document.body.innerText) || ''")
             if txt:
@@ -1313,7 +1368,7 @@ def frames_body_text(page) -> str:
 
 
 def click_gate(page):
-    for frame in page.frames:
+    for frame in main_frames(page):
         buttons = frame.get_by_role("button", name=GATE_RE)
         try:
             count = buttons.count()
@@ -1339,9 +1394,17 @@ def is_locked_banner(text):
     return bool(LOCKED_RE.search(text or ""))
 
 
+def is_restricted_banner(text) -> bool:
+    return bool(RESTRICTED_RE.search(text or ""))
+
+
+def account_restricted(page) -> bool:
+    return is_restricted_banner(frames_body_text(page))
+
+
 def chat_locked(page):
     """Після «Продовжити» Facebook ховає поле, доки людина сама не відкриє Messenger."""
-    for frame in page.frames:
+    for frame in main_frames(page):
         try:
             loc = frame.get_by_text(LOCKED_RE)
             if loc.count() > 0 and loc.first.is_visible():
@@ -1352,7 +1415,7 @@ def chat_locked(page):
 
 
 def pin_blocked(page):
-    for frame in page.frames:
+    for frame in main_frames(page):
         try:
             loc = frame.get_by_text(PIN_RE)
             if loc.count() > 0 and loc.first.is_visible():
@@ -1362,13 +1425,15 @@ def pin_blocked(page):
     return False
 
 
-def wait_composer(page, timeout=40, person=None, trust_widget=False):
-    deadline = time.time() + timeout
+def wait_composer(page, timeout=32, person=None, trust_widget=False, reclick_fn=None):
+    started_wait = time.time()
+    deadline = started_wait + timeout
     pin_announced = False
     e2ee_announced = False
     picked_recipient = False
     drift_returns = 0
     gate_clicks = 0
+    reclicks_done = 0
     while time.time() < deadline:
         if "e2ee" in page.url and not e2ee_announced:
             print("  шифрований чат, чекаю поле")
@@ -1420,6 +1485,9 @@ def wait_composer(page, timeout=40, person=None, trust_widget=False):
         if is_locked_banner(body_text) and chat_locked(page):
             print("  чат недоступний: людина ще не заходила в Messenger")
             return None
+        if is_restricted_banner(body_text):
+            print("  ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу («Подтвердить личность»)")
+            return None
         if gate_clicks < 2 and GATE_RE.search(body_text) and click_gate(page):
             gate_clicks += 1
             time.sleep(1)
@@ -1428,6 +1496,19 @@ def wait_composer(page, timeout=40, person=None, trust_widget=False):
             print("  чат просить PIN — введи його у вікні Chrome, я почекаю")
             deadline = max(deadline, time.time() + 90)
             pin_announced = True
+        elapsed = time.time() - started_wait
+        if (
+            reclick_fn is not None
+            and trust_widget
+            and person is not None
+            and profile_url_matches(page.url, person)
+            and reclicks_done == 0
+            and elapsed >= 8.0
+            and not chat_widget_open(page)
+        ):
+            reclicks_done += 1
+            print("  повторний клік «Повідомлення» після довантаження профілю")
+            reclick_fn()
         time.sleep(0.9)
     return None
 
@@ -1435,7 +1516,7 @@ def wait_composer(page, timeout=40, person=None, trust_widget=False):
 def recipient_matches(page, display_name):
     tokens = [part.lower() for part in display_name.split() if len(part) > 2]
     blobs = [page.title()]
-    for frame in page.frames:
+    for frame in main_frames(page):
         for sel in ("h1", "h2"):
             try:
                 blobs.extend(frame.locator(sel).all_inner_texts())
@@ -1603,17 +1684,21 @@ def shot(page, person):
 
 
 def thread_link_from_profile(page):
-    """Лише посилання в тілі профілю. Чат у бічній панелі належить попередній людині."""
+    """Лише посилання в тілі профілю або числовий ID власника профілю."""
     try:
         return page.evaluate(
             """() => {
                 const root = document.querySelector('[role="main"]');
-                if (!root) return null;
-                const anchors = root.querySelectorAll('a[href*="/messages/t/"]');
-                for (const a of anchors) {
-                    const href = a.href || "";
-                    if (/\\/messages\\/t\\/\\d+/.test(href)) return href.split("?")[0];
+                if (root) {
+                    const anchors = root.querySelectorAll('a[href*="/messages/t/"]');
+                    for (const a of anchors) {
+                        const href = a.href || "";
+                        if (/\\/messages\\/t\\/\\d+/.test(href)) return href.split("?")[0];
+                    }
                 }
+                const html = document.documentElement ? document.documentElement.innerHTML : "";
+                const m = html.match(/"(?:profile_owner|delegate_page)"\\s*:\\s*\\{\\s*"id"\\s*:\\s*"(\\d+)"/);
+                if (m) return "https://www.facebook.com/messages/t/" + m[1];
                 return null;
             }"""
         )
@@ -1624,7 +1709,7 @@ def thread_link_from_profile(page):
 def new_message_open(page):
     if "/messages/new" in page.url:
         return True
-    for frame in page.frames:
+    for frame in main_frames(page):
         try:
             loc = frame.get_by_text(re.compile(r"^Кому:?$|^To:?$"))
             count = loc.count()
@@ -1646,7 +1731,7 @@ def new_message_open(page):
 def pick_recipient(page, display_name):
     print(f"  обираю в полі «Кому»: {display_name}")
     field = None
-    for frame in page.frames:
+    for frame in main_frames(page):
         for role in ("combobox", "textbox"):
             loc = frame.get_by_role(role, name=re.compile(r"Кому|^To", re.I))
             try:
@@ -1666,7 +1751,7 @@ def pick_recipient(page, display_name):
         return False
     time.sleep(1.4)
     visible = []
-    for frame in page.frames:
+    for frame in main_frames(page):
         options = frame.get_by_role("option")
         try:
             count = options.count()
@@ -1717,7 +1802,7 @@ def conversation_has_marker(page, marker):
         }
         return parts.join(" ").includes(marker);
     }"""
-    for frame in page.frames:
+    for frame in main_frames(page):
         try:
             if frame.evaluate(script, marker):
                 return True
@@ -1740,7 +1825,7 @@ def click_send_button(page, box, text):
         return False
     best = None
     best_y = -1
-    for frame in page.frames:
+    for frame in main_frames(page):
         buttons = frame.get_by_role("button")
         try:
             count = buttons.count()
@@ -1772,15 +1857,10 @@ def click_send_button(page, box, text):
 
 def close_chat(page):
     closed = False
-    css_sel = (
-        '[aria-label*="Закрыть чат" i], '
-        '[aria-label*="Закрити чат" i], '
-        '[aria-label*="Close chat" i]'
-    )
     for _ in range(4):
         button = None
-        for frame in page.frames:
-            loc = frame.locator(css_sel)
+        for frame in main_frames(page):
+            loc = frame.locator(CLOSE_CHAT_CSS)
             try:
                 count = loc.count()
             except Exception:
@@ -1796,7 +1876,7 @@ def close_chat(page):
             if button:
                 break
         if not button:
-            for frame in page.frames:
+            for frame in main_frames(page):
                 buttons = frame.get_by_role(
                     "button", name=re.compile(r"закрити чат|закрыть чат|close chat", re.I)
                 )
@@ -1843,7 +1923,7 @@ def sidebar_has_outgoing(page, display_name, marker):
         }
         return false;
     }"""
-    for frame in page.frames:
+    for frame in main_frames(page):
         try:
             if frame.evaluate(script, [surname, marker]):
                 return True
@@ -1886,7 +1966,7 @@ def bubble_has_marker(page, marker):
         }
         return false;
     }"""
-    for frame in page.frames:
+    for frame in main_frames(page):
         try:
             if frame.evaluate(script, marker):
                 return True
@@ -1937,7 +2017,7 @@ def open_profile(page, person):
     start_url = canonical_profile_url(person) if gender_known_from_name else about_url(person)
     goto_page(page, start_url, timeout=45000)
     try:
-        page.wait_for_selector('[role="main"]', timeout=20000)
+        page.wait_for_selector('[role="main"]', timeout=12000)
     except Exception:
         pass
     time.sleep(0.6)
@@ -1958,7 +2038,7 @@ def open_profile(page, person):
             link = page.get_by_role("tab", name=label, exact=True)
             try:
                 if link.count() > 0 and link.first.is_visible():
-                    link.first.click()
+                    link.first.click(timeout=3000)
                     time.sleep(0.8)
                     if not profile_url_matches(page.url, person):
                         person.fb_gender, person.fb_gender_note = fallback_gender(person)
@@ -1990,12 +2070,20 @@ def open_chat(page, person):
     box = None
     if click_message_button(page):
         print("  відкриваю чат")
-        box = wait_composer(page, timeout=30, person=person, trust_widget=True)
+        box = wait_composer(
+            page,
+            timeout=35,
+            person=person,
+            trust_widget=True,
+            reclick_fn=lambda: click_message_button(page, attempts=1),
+        )
     if box and not chat_matches_person(page, person):
         print("  відкрився інший чат")
         box = None
+    if not box and account_restricted(page):
+        return None
     if not box:
-        fallback = direct or thread_url(person)
+        fallback = direct or (thread_url(person) if person.key.startswith("id:") else None)
         if not fallback:
             return None
         print("  відкриваю чат за посиланням")
@@ -2011,12 +2099,16 @@ def open_composer(page, person):
     close_chat(page)
     open_profile(page, person)
     box = open_chat(page, person)
+    if not box and account_restricted(page):
+        return None, "Facebook просить підтвердити особу («Подтвердить личность») — розсилку зупинено для безпеки акаунта"
     if not box:
         print("  повертаюсь на сторінку людини")
         goto_page(page, canonical_profile_url(person), timeout=45000)
         time.sleep(0.6)
         box = open_chat(page, person)
     if not box:
+        if account_restricted(page):
+            return None, "Facebook просить підтвердити особу («Подтвердить личность») — розсилку зупинено для безпеки акаунта"
         if chat_locked(page):
             return None, "чат недоступний, людина ще не заходила в Messenger"
         return None, "поле вводу не з'явилось"
@@ -2036,6 +2128,8 @@ def send_one(page, person, dry_run=False):
         if reason:
             print("  FAIL:", reason)
             shot(page, person)
+            if "підтвердити особу" in reason.lower():
+                raise AccountRestrictedError(reason)
             return False
         if dry_run:
             print("  поле є, повідомлення не відправляю")
@@ -2059,6 +2153,8 @@ def send_one(page, person, dry_run=False):
         print("  FAIL: у відкритому чаті цього повідомлення немає")
         shot(page, person)
         return False
+    except AccountRestrictedError:
+        raise
     except Exception as exc:
         print("  FAIL:", exc)
         shot(page, person)
@@ -2066,6 +2162,10 @@ def send_one(page, person, dry_run=False):
     finally:
         close_chat(page)
         close_extra_pages(page)
+        try:
+            page.goto("about:blank", timeout=5000)
+        except Exception:
+            pass
 
 
 def gender_word(gender):
@@ -2110,10 +2210,11 @@ def main(dry_run=False):
         from playwright.sync_api import sync_playwright
     except ModuleNotFoundError:
         print("Playwright стоїть у venv, а цей python його не бачить.")
-        print("Запусти з папки бота: ./venv/bin/python birthday_bot_v4.py")
+        print("Запусти з папки бота: ./venv/bin/python birthday_bot_v5.py")
         return
 
     cleanup_chrome_locks()
+    os.makedirs(PROFILE_DIR, exist_ok=True)
     overrides = load_overrides()
     today_str = date.today().strftime("%Y%%2F%m%%2F%d")
     birthday_url = (
@@ -2134,56 +2235,64 @@ def main(dry_run=False):
             ],
             ignore_default_args=["--enable-automation"],
         )
-        page = get_single_page(context)
-        page.set_default_timeout(20000)
-        goto_page(page, "https://www.facebook.com", timeout=45000)
-        time.sleep(1.5)
-        if needs_login(page):
-            if dry_run or not sys.stdin.isatty():
-                print("Потрібен вхід у Facebook. Запусти скрипт і залогінься один раз.")
-                return
-            print("Потрібен вхід у Facebook у вікні Chrome.")
-            input("Залогінься і натисни Enter ")
-        else:
-            print("Сесія Facebook вже є, продовжую.")
-        if dry_run:
-            print("Перевірка: повідомлення не відправляються.")
-
-        goto_page(page, birthday_url, timeout=45000)
         try:
-            people = collect_people(page)
-        except Exception as exc:
-            print("Не бачу список іменинників на сьогодні:", exc)
-            return
-        state = load_sent()
-        pending = []
-        skipped = []
-        for person in people:
-            if already_sent(state, person):
-                continue
-            person.greeting = resolve_first(person.first, overrides)
-            if person.greeting is None:
-                skipped.append(person)
+            page = get_single_page(context)
+            page.set_default_timeout(20000)
+            goto_page(page, "https://www.facebook.com", timeout=45000)
+            time.sleep(1.5)
+            if needs_login(page):
+                if dry_run or not sys.stdin.isatty():
+                    print("Потрібен вхід у Facebook. Запусти скрипт і залогінься один раз.")
+                    return
+                print("Потрібен вхід у Facebook у вікні Chrome.")
+                input("Залогінься і натисни Enter ")
             else:
-                pending.append(person)
+                print("Сесія Facebook вже є, продовжую.")
+            if dry_run:
+                print("Перевірка: повідомлення не відправляються.")
 
-        print(f"Знайдено сьогодні: {len(people)}. Ще не вітав: {len(pending) + len(skipped)}.")
-        sendable = list(enumerate(pending, start=1))
-        show_plan(sendable, skipped)
-        targets = [person for _idx, person in sendable]
-        if not targets:
-            print("Нікого вітати.")
-            return
+            goto_page(page, birthday_url, timeout=45000)
+            try:
+                people = collect_people(page)
+            except Exception as exc:
+                print("Не бачу список іменинників на сьогодні:", exc)
+                return
+            state = load_sent()
+            pending = []
+            skipped = []
+            for person in people:
+                if already_sent(state, person):
+                    continue
+                person.greeting = resolve_first(person.first, overrides)
+                if person.greeting is None:
+                    skipped.append(person)
+                else:
+                    pending.append(person)
 
-        started = time.time()
-        for person in targets:
-            print(f"Пишу: {person.name}")
-            sent_ok = send_one(page, person, dry_run=dry_run)
-            if sent_ok and not dry_run:
-                remember_sent(state, person)
-            time.sleep(random.randint(3, 5))
-        spent = int(time.time() - started)
-        print(f"Готово за {spent} с")
+            print(f"Знайдено сьогодні: {len(people)}. Ще не вітав: {len(pending) + len(skipped)}.")
+            sendable = list(enumerate(pending, start=1))
+            show_plan(sendable, skipped)
+            targets = [person for _idx, person in sendable]
+            if not targets:
+                print("Нікого вітати.")
+                return
+
+            started = time.time()
+            for idx, person in enumerate(targets, start=1):
+                print(f"Пишу: {person.name}")
+                try:
+                    sent_ok = send_one(page, person, dry_run=dry_run)
+                except AccountRestrictedError as exc:
+                    print(f"⛔ {exc}")
+                    break
+                if sent_ok and not dry_run:
+                    remember_sent(state, person)
+                if idx < len(targets):
+                    time.sleep(random.randint(3, 5))
+            spent = int(time.time() - started)
+            print(f"Готово за {spent} с")
+        finally:
+            context.close()
 
 
 def check_names():
@@ -2419,6 +2528,15 @@ def check_names():
     if is_locked_banner("Лєно, з твоїм днем"):
         print("FAIL привітання прийняте за заблокований чат")
         fails += 1
+    if not is_restricted_banner("Подтвердить личность, чтобы отправлять сообщения"):
+        print("FAIL не впізнав обмеження підтвердження особи")
+        fails += 1
+    if not is_restricted_banner("Підтвердити особу, щоб продовжити"):
+        print("FAIL не впізнав українське обмеження підтвердження особи")
+        fails += 1
+    if is_restricted_banner("Лєно, з твоїм днем"):
+        print("FAIL привітання прийняте за обмеження підтвердження особи")
+        fails += 1
     if unique_match(["Андрій Литовченко"], "Андрій Литовченко") != "Андрій Литовченко":
         print("FAIL єдиний збіг у «Кому» відкинуто")
         fails += 1
@@ -2442,6 +2560,9 @@ def check_names():
         fails += 1
     if not BAD_COMPOSER_RE.search("Напишите комментарий…") or not BAD_COMPOSER_RE.search("Напишіть коментар..."):
         print("FAIL BAD_COMPOSER_RE не відсіяв поле коментарів")
+        fails += 1
+    if not BAD_COMPOSER_RE.search("Комментировать как Anastasiia Patalakha") or not BAD_COMPOSER_RE.search("Коментувати як Олена"):
+        print("FAIL BAD_COMPOSER_RE не відсіяв Комментировать/Коментувати")
         fails += 1
     if option_matches("Даша", "Даша Панченко"):
         print("FAIL у «Кому» вистачило самого імені")
@@ -2480,4 +2601,4 @@ if __name__ == "__main__":
         print("З папки бота перемкни середовище:")
         print("  deactivate")
         print("  source venv/bin/activate")
-        print("  python3 birthday_bot_v4.py")
+        print("  python3 birthday_bot_v5.py")
