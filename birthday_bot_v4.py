@@ -4,7 +4,7 @@
 вже в кличному відмінку. Латиницю, якої немає в словнику,
 перекладаємо українською і теж вітаємо.
 Текст чоловічий чи жіночий береться зі статі в профілі Facebook.
-Якщо стать не вказана, йде чоловіче привітання.
+Якщо стать не вказана, береться стать зі словника/імені (а для двостатевих імен типу Женя/Саша — чоловіче привітання).
 У чат Enter натискається лише після того, як текст прочитано з поля.
 Успіхом вважається лише повідомлення, яке вже видно у відкритій переписці.
 """
@@ -88,6 +88,10 @@ LEXICON = {
     "пилип": ("male", "Пилипе", None),
     "семен": ("male", "Семене", None),
     "марко": ("male", "Марку", None),
+    "валерій": ("male", "Валерію", None),
+    "віктор": ("male", "Вікторе", None),
+    "геннадій": ("male", "Геннадію", "Гено"),
+    "едуард": ("male", "Едуарде", None),
     "юлія": ("female", "Юліє", "Юлю"),
     "олена": ("female", "Олено", "Лєно"),
     "наталія": ("female", "Наталіє", "Наташо"),
@@ -146,18 +150,20 @@ LEXICON = {
     "снежана": ("female", "Снежано", None),
     "ксенія": ("female", "Ксеніє", None),
     "емілія": ("female", "Еміліє", None),
+    "руслана": ("female", "Руслано", None),
+    "єлизавета": ("female", "Єлизавето", "Лізо"),
 }
 
 # Латиниця, російське написання і зменшувальні, якими люди підписані у Facebook.
 ALIAS_GROUPS = {
-    "олександр": ["oleksandr", "oleksander", "alexander", "alexandr", "александр"],
-    "сергій": ["sergey", "serhii", "sergiy", "sergei", "сергей"],
-    "олексій": ["alexey", "alexei", "oleksii", "oleksiy", "алексей", "льоша"],
+    "олександр": ["oleksandr", "oleksander", "alexander", "alexandr", "александр", "alex"],
+    "сергій": ["sergey", "serhii", "sergiy", "sergei", "сергей", "серьожа", "сережа", "серёжа", "serezha"],
+    "олексій": ["alexey", "alexei", "oleksii", "oleksiy", "алексей", "льоша", "леша", "лёша", "lesha"],
     "андрій": ["andrey", "andrei", "andrii", "andriy", "андрей"],
-    "дмитро": ["dmitry", "dmitri", "dmytro", "dmitriy", "дмитрий", "діма"],
-    "микола": ["nikolay", "nikolai", "mykola", "миколай", "николай", "коля"],
-    "михайло": ["mykhailo", "mikhail", "michael", "михаил", "міша"],
-    "володимир": ["volodymyr", "vladimir", "volodimir", "владимир", "вова"],
+    "дмитро": ["dmitry", "dmitri", "dmytro", "dmitriy", "дмитрий", "діма", "дима", "dima"],
+    "микола": ["nikolay", "nikolai", "mykola", "миколай", "николай", "коля", "kolya"],
+    "михайло": ["mykhailo", "mikhail", "michael", "михаил", "міша", "миша", "misha"],
+    "володимир": ["volodymyr", "vladimir", "volodimir", "владимир", "вова", "володя", "vova"],
     "іван": ["ivan", "ваня"],
     "роман": ["roman", "рома"],
     "максим": ["maxim", "maksym", "maksim", "макс"],
@@ -173,8 +179,8 @@ ALIAS_GROUPS = {
     "артем": ["artem", "artyom", "артём"],
     "денис": ["denys", "denis"],
     "віталій": ["vitalii", "vitaliy", "vitaly", "виталий"],
-    "юрій": ["yuriy", "yuri", "yurii", "юра"],
-    "павло": ["pavlo", "pavel", "паша"],
+    "юрій": ["yuriy", "yuri", "yurii", "юра", "yura"],
+    "павло": ["pavlo", "pavel", "паша", "pasha"],
     "анатолій": ["anatoliy", "anatolii", "анатолий", "толя"],
     "григорій": ["hryhorii", "grigory", "григорий", "гриша"],
     "костянтин": ["kostiantyn", "konstantin", "константин", "костя"],
@@ -197,33 +203,37 @@ ALIAS_GROUPS = {
     "пилип": ["pylyp", "filipp"],
     "семен": ["semen"],
     "марко": ["marko"],
+    "валерій": ["valerii", "valeriy", "valery", "валерий"],
+    "віктор": ["viktor", "victor", "виктор"],
+    "геннадій": ["hennadii", "gennady", "геннадий", "гена"],
+    "едуард": ["eduard", "эдуард"],
     "юлія": ["yulia", "yuliia", "yuliya", "julia", "юлия", "юля"],
     "олена": ["elena", "olena", "yelena", "елена", "алёна", "алена", "лєна", "лена"],
-    "наталія": ["natalia", "nataliya", "nataliia", "natalya", "наталья", "наталия"],
+    "наталія": ["natalia", "nataliya", "nataliia", "natalya", "наталья", "наталия", "наташа", "natasha"],
     "наталя": ["natalka"],
-    "тетяна": ["tatyana", "tetiana", "tetyana", "татьяна", "таня"],
+    "тетяна": ["tatyana", "tetiana", "tetyana", "татьяна", "таня", "tanya", "tania"],
     "катерина": ["kateryna", "katerina", "ekaterina", "catherine", "екатерина", "катя", "katya", "katia"],
     "анастасія": ["anastasia", "anastasiia", "anastasiya", "анастасия", "настя", "nastya", "nastia"],
-    "марія": ["maria", "mariia", "mariya", "мария", "маша"],
+    "марія": ["maria", "mariia", "mariya", "мария", "маша", "masha"],
     "надія": ["nadia", "nadya", "nadiya", "nadiia", "надя"],
-    "ірина": ["iryna", "irina", "ирина", "іра"],
-    "світлана": ["svitlana", "svetlana", "светлана", "свєта"],
-    "анна": ["anna", "аня"],
+    "ірина": ["iryna", "irina", "ирина", "іра", "ира", "ira"],
+    "світлана": ["svitlana", "svetlana", "светлана", "свєта", "света", "sveta"],
+    "анна": ["anna", "аня", "anya", "ania"],
     "ганна": ["hanna"],
     "яна": ["yana"],
-    "ольга": ["olha", "olga", "оля"],
+    "ольга": ["olha", "olga", "оля", "olya", "olia"],
     "оксана": ["oksana"],
-    "дарія": ["daria", "dariia", "dariya", "darya", "дарья", "даша"],
+    "дарія": ["daria", "dariia", "dariya", "darya", "дарья", "даша", "dasha"],
     "софія": ["sofia", "sofiia", "sophia", "софия"],
-    "вікторія": ["victoria", "viktoriia", "viktoria", "viktoriya", "виктория", "віка"],
+    "вікторія": ["victoria", "viktoriia", "viktoria", "viktoriya", "виктория", "віка", "вика", "vika"],
     "аліна": ["alina"],
     "поліна": ["polina"],
     "крістіна": ["christina", "kristina"],
     "христина": ["khrystyna", "chrystyna"],
     "аліса": ["alisa", "alice"],
-    "валерія": ["valeria", "valeriya", "лера"],
-    "галина": ["halyna", "galina", "галя"],
-    "людмила": ["liudmyla", "lyudmila", "ludmila", "люда"],
+    "валерія": ["valeria", "valeriya", "лера", "лєра", "lera"],
+    "галина": ["halyna", "galina", "галя", "galya"],
+    "людмила": ["liudmyla", "lyudmila", "ludmila", "люда", "lyuda", "luda"],
     "лариса": ["larysa", "larisa"],
     "олеся": ["olesia", "olesya"],
     "діана": ["diana"],
@@ -253,6 +263,8 @@ ALIAS_GROUPS = {
     "снежана": ["snezhana"],
     "ксенія": ["kseniia", "ksenia", "ксения"],
     "емілія": ["emiliia", "emilia"],
+    "руслана": ["ruslana"],
+    "єлизавета": ["yelyzaveta", "elizaveta", "елизавета", "лиза", "ліза"],
 }
 
 # Короткі імена, з яких не визначити стать. Самі не відправляються.
@@ -947,17 +959,29 @@ def canonical_profile_url(person):
     return f"https://www.facebook.com/{person.key.split(':', 1)[1]}"
 
 
+def fallback_gender(person):
+    """Якщо стать у профілі прихована — беремо зі словника/імені, а для двостатевих — чоловічу."""
+    first_clean = (person.first or "").strip(".,!?:;«»\"'").replace("’", "'").lower()
+    if person.greeting is not None and first_clean not in UNSURE_FIRST:
+        return person.greeting.gender, f"за ім'ям ({person.greeting.how})"
+    return "male", "не вказана"
+
+
 def apply_gender_from_page(page, person):
-    """Читає стать з уже відкритої сторінки профілю. Якщо поля немає — чоловіче."""
+    """Читає стать з профілю; якщо прихована — бере зі словника/імені."""
+    text = ""
     try:
-        text = page.locator('[role="main"]').inner_text(timeout=5000)
+        mains = page.locator('[role="main"]')
+        count = mains.count()
+        if count > 0:
+            text = mains.nth(count - 1).inner_text(timeout=3000)
     except Exception:
         text = ""
     found = parse_gender_from_about(text)
     if found in ("female", "male"):
         person.fb_gender, person.fb_gender_note = found, "з профілю"
     else:
-        person.fb_gender, person.fb_gender_note = "male", "не вказана"
+        person.fb_gender, person.fb_gender_note = fallback_gender(person)
 
 
 def needs_login(page):
@@ -1775,7 +1799,14 @@ def replace_with_typing(page, box, text):
 
 def open_profile(page, person):
     print("  відкриваю профіль")
-    page.goto(about_url(person), wait_until="domcontentloaded", timeout=45000)
+    first_clean = (person.first or "").strip(".,!?:;«»\"'").replace("’", "'").lower()
+    gender_known_from_name = (
+        person.greeting is not None
+        and person.greeting.how in ("словник", "запам'ятано")
+        and first_clean not in UNSURE_FIRST
+    )
+    start_url = canonical_profile_url(person) if gender_known_from_name else about_url(person)
+    page.goto(start_url, wait_until="domcontentloaded", timeout=45000)
     try:
         page.wait_for_selector('[role="main"]', timeout=20000)
     except Exception:
@@ -1786,12 +1817,12 @@ def open_profile(page, person):
         page.goto(canonical_profile_url(person), wait_until="domcontentloaded", timeout=45000)
         time.sleep(0.6)
     if not profile_url_matches(page.url, person):
-        person.fb_gender, person.fb_gender_note = "male", "не вказана"
-        print("  не зміг відкрити сторінку людини, стать лишаю чоловічою")
+        person.fb_gender, person.fb_gender_note = fallback_gender(person)
+        print("  не зміг відкрити сторінку людини, визначаю стать за запасною логікою")
         print(f"  {gender_source_label(person)}")
         return
     apply_gender_from_page(page, person)
-    if person.fb_gender_note != "з профілю":
+    if person.fb_gender_note != "з профілю" and not gender_known_from_name:
         for label in ("Інформація", "About", "Особиста інформація", "Про себе", "Contact and basic info"):
             if not profile_url_matches(page.url, person):
                 break
@@ -1801,7 +1832,7 @@ def open_profile(page, person):
                     link.first.click()
                     time.sleep(0.8)
                     if not profile_url_matches(page.url, person):
-                        person.fb_gender, person.fb_gender_note = "male", "не вказана"
+                        person.fb_gender, person.fb_gender_note = fallback_gender(person)
                         print("  вкладка відкрила іншу сторінку, стать з неї не беру")
                         break
                     apply_gender_from_page(page, person)
@@ -1912,11 +1943,12 @@ def gender_word(gender):
 
 
 def gender_source_label(person):
-    if person.fb_gender == "female":
-        return "жіноче, з профілю"
+    word = "жіноче" if person.fb_gender == "female" else "чоловіче"
     if person.fb_gender_note == "з профілю":
-        return "чоловіче, з профілю"
-    return "чоловіче, стать не вказана"
+        return f"{word}, з профілю"
+    if person.fb_gender_note.startswith("за ім'ям"):
+        return f"{word}, {person.fb_gender_note}"
+    return f"{word}, стать не вказана"
 
 
 def show_plan(sendable, skipped):
@@ -2084,6 +2116,12 @@ def check_names():
         ("Kate", "Кейт", "female", "sure"),
         ("Christopher", "Крістофере", "male", "sure"),
         ("Ann", "Аню", "female", "sure"),
+        ("Ира", "Іро", "female", "sure"),
+        ("Ira", "Іро", "female", "sure"),
+        ("Валерій", "Валерію", "male", "sure"),
+        ("Дима", "Дімо", "male", "sure"),
+        ("Вика", "Віко", "female", "sure"),
+        ("Света", "Свєто", "female", "sure"),
     ]
     for first, vocative, gender, confidence in cases:
         expect(first, vocative, gender, confidence)
@@ -2119,6 +2157,37 @@ def check_names():
         fails += 1
     if not render(anastasia, "female").startswith("Настю, з твоїм днем!"):
         print("FAIL жіноча стать з профілю")
+        fails += 1
+
+    yulia = Person(
+        name="Юлия Николаева",
+        first="Юлия",
+        profile_url="https://www.facebook.com/yulia.nikolaeva",
+        key="user:yulia.nikolaeva",
+        greeting=resolve_first("Юлия", {}),
+    )
+    if fallback_gender(yulia) != ("female", "за ім'ям (словник)"):
+        print("FAIL fallback_gender Юлия")
+        fails += 1
+    ira = Person(
+        name="Ира Григорецкая",
+        first="Ира",
+        profile_url="https://www.facebook.com/ira.grigoretskaya",
+        key="user:ira.grigoretskaya",
+        greeting=resolve_first("Ира", {}),
+    )
+    if fallback_gender(ira) != ("female", "за ім'ям (словник)"):
+        print("FAIL fallback_gender Ира")
+        fails += 1
+    zhenya = Person(
+        name="Женя Коваль",
+        first="Женя",
+        profile_url="https://www.facebook.com/zhenya.koval",
+        key="user:zhenya.koval",
+        greeting=resolve_first("Женя", {}),
+    )
+    if fallback_gender(zhenya) != ("male", "не вказана"):
+        print("FAIL fallback_gender Женя")
         fails += 1
 
     gender_samples = [
