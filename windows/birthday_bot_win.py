@@ -1360,10 +1360,20 @@ def close_extra_pages(page):
         pass
 
 
-CLOSE_CHAT_CSS = (
+OPEN_CHAT_CLOSE_CSS = (
     '[aria-label*="Закрыть чат" i], '
     '[aria-label*="Закрити чат" i], '
     '[aria-label*="Close chat" i]'
+)
+CLOSE_CHAT_CSS = (
+    OPEN_CHAT_CLOSE_CSS
+    + ', [aria-label*="Закрыть вкладку" i]'
+    + ', [aria-label*="Закрити вкладку" i]'
+    + ', [aria-label*="Close tab" i]'
+)
+CLOSE_CHAT_RE = re.compile(
+    r"закрити чат|закрыть чат|close chat|закрити вкладку|закрыть вкладку|close tab",
+    re.I,
 )
 SENDING_STATUS_CSS = (
     '[aria-label*="Надсилання" i], '
@@ -1374,7 +1384,7 @@ SENDING_STATUS_CSS = (
 
 def chat_widget_open(page) -> bool:
     try:
-        loc = page.main_frame.locator(CLOSE_CHAT_CSS)
+        loc = page.main_frame.locator(OPEN_CHAT_CLOSE_CSS)
         count = loc.count()
         for i in range(min(count, 4)):
             if loc.nth(i).is_visible():
@@ -2004,7 +2014,7 @@ def click_send_button(page, box, text):
 
 def close_chat(page):
     closed = False
-    for _ in range(4):
+    for _ in range(10):
         button = None
         for frame in main_frames(page):
             loc = frame.locator(CLOSE_CHAT_CSS)
@@ -2024,9 +2034,7 @@ def close_chat(page):
                 break
         if not button:
             for frame in main_frames(page):
-                buttons = frame.get_by_role(
-                    "button", name=re.compile(r"закрити чат|закрыть чат|close chat", re.I)
-                )
+                buttons = frame.get_by_role("button", name=CLOSE_CHAT_RE)
                 try:
                     count = buttons.count()
                 except Exception:
@@ -2277,6 +2285,7 @@ def open_chat(page, person):
         )
     if box and not chat_matches_person(page, person):
         print("  відкрився інший чат")
+        close_chat(page)
         box = None
     if not box and account_restricted(page):
         return None
@@ -2296,6 +2305,7 @@ def open_chat(page, person):
 def open_composer(page, person):
     close_chat(page)
     open_profile(page, person)
+    close_chat(page)
     box = open_chat(page, person)
     if not box and account_restricted(page):
         return None, "Facebook просить підтвердити особу («Подтвердить личность») — розсилку зупинено для безпеки акаунта"
@@ -2320,6 +2330,7 @@ def open_composer(page, person):
 
 def send_one(page, person, dry_run=False, templates=None):
     try:
+        close_extra_pages(page)
         box, reason = open_composer(page, person)
         text = render(person.greeting, person.fb_gender, templates=templates)
         print(" ", text.split("\n")[0])
@@ -2439,6 +2450,7 @@ def main(dry_run=False):
                 input("Залогінься і натисни Enter ")
             else:
                 print("Сесія Facebook вже є, продовжую.")
+            close_extra_pages(page)
             if dry_run:
                 print("Перевірка: повідомлення не відправляються.")
 
@@ -2838,6 +2850,20 @@ def check_names():
             fails += 1
     if SENDING_STATUS_RE.search("Настю, з твоїм днем! Бажаю гарного дня"):
         print("FAIL SENDING_STATUS_RE спрацював на звичайному тексті")
+        fails += 1
+    for close_label in (
+        "Закрити чат",
+        "Закрыть чат",
+        "Close chat",
+        "Закрити вкладку",
+        "Закрыть вкладку",
+        "Close tab",
+    ):
+        if not CLOSE_CHAT_RE.search(close_label):
+            print(f"FAIL CLOSE_CHAT_RE не впізнав {close_label}")
+            fails += 1
+    if CLOSE_CHAT_RE.search("Закрити"):
+        print("FAIL CLOSE_CHAT_RE спрацював на загальному «Закрити»")
         fails += 1
 
     if fails:

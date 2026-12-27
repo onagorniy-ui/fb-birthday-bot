@@ -514,6 +514,7 @@ SEND_RE = re.compile(
     re.I,
 )
 LIKE_RE = re.compile(r"вподобай|подобай|лайк|нравится|\blike\b|thumb", re.I)
+SENDING_STATUS_RE = re.compile(r"\b(надсилання|отправка|sending)\b", re.I)
 COMPOSER_SELECTORS = [
     'div[aria-label="Повідомлення"][contenteditable="true"]',
     'div[aria-label="Сообщение"][contenteditable="true"]',
@@ -1396,16 +1397,31 @@ def close_extra_pages(page):
         pass
 
 
-CLOSE_CHAT_CSS = (
+OPEN_CHAT_CLOSE_CSS = (
     '[aria-label*="Закрыть чат" i], '
     '[aria-label*="Закрити чат" i], '
     '[aria-label*="Close chat" i]'
+)
+CLOSE_CHAT_CSS = (
+    OPEN_CHAT_CLOSE_CSS
+    + ', [aria-label*="Закрыть вкладку" i]'
+    + ', [aria-label*="Закрити вкладку" i]'
+    + ', [aria-label*="Close tab" i]'
+)
+CLOSE_CHAT_RE = re.compile(
+    r"закрити чат|закрыть чат|close chat|закрити вкладку|закрыть вкладку|close tab",
+    re.I,
+)
+SENDING_STATUS_CSS = (
+    '[aria-label*="Надсилання" i], '
+    '[aria-label*="Отправка" i], '
+    '[aria-label*="Sending" i]'
 )
 
 
 def chat_widget_open(page) -> bool:
     try:
-        loc = page.main_frame.locator(CLOSE_CHAT_CSS)
+        loc = page.main_frame.locator(OPEN_CHAT_CLOSE_CSS)
         count = loc.count()
         for i in range(min(count, 4)):
             if loc.nth(i).is_visible():
@@ -2137,15 +2153,10 @@ def click_send_button(page, box, text):
 
 def close_chat(page):
     closed = False
-    css_sel = (
-        '[aria-label*="Закрыть чат" i], '
-        '[aria-label*="Закрити чат" i], '
-        '[aria-label*="Close chat" i]'
-    )
-    for _ in range(4):
+    for _ in range(10):
         button = None
         for frame in main_frames(page):
-            loc = frame.locator(css_sel)
+            loc = frame.locator(CLOSE_CHAT_CSS)
             try:
                 count = loc.count()
             except Exception:
@@ -2162,9 +2173,7 @@ def close_chat(page):
                 break
         if not button:
             for frame in main_frames(page):
-                buttons = frame.get_by_role(
-                    "button", name=re.compile(r"закрити чат|закрыть чат|close chat", re.I)
-                )
+                buttons = frame.get_by_role("button", name=CLOSE_CHAT_RE)
                 try:
                     count = buttons.count()
                 except Exception:
@@ -2258,6 +2267,57 @@ def bubble_has_marker(page, marker):
         except Exception:
             continue
     return False
+
+
+def _has_sending_indicator(page):
+    """Перевіряє, чи видно індикатор надсилання в головному фреймі сторінки."""
+    frame = page.main_frame
+    try:
+        loc = frame.locator(SENDING_STATUS_CSS)
+        count = loc.count()
+        for i in range(min(count, 6)):
+            if loc.nth(i).is_visible():
+                return True
+    except Exception:
+        pass
+    try:
+        text = frame.evaluate(
+            """() => {
+                const width = window.innerWidth || 1200;
+                const minX = width * 0.36;
+                const parts = [];
+                for (const el of document.querySelectorAll("div, span")) {
+                    if (el.closest('[contenteditable="true"]')) continue;
+                    const r = el.getBoundingClientRect();
+                    if (r.left < minX || r.width < 2 || r.height < 2) continue;
+                    if (r.bottom < 0 || r.top > (window.innerHeight || 800)) continue;
+                    const own = Array.from(el.childNodes)
+                        .filter((node) => node.nodeType === 3)
+                        .map((node) => node.textContent || "")
+                        .join(" ")
+                        .replace(/\\s+/g, " ")
+                        .trim();
+                    if (own) parts.push(own);
+                }
+                return parts.join(" ");
+            }"""
+        )
+        if text and SENDING_STATUS_RE.search(text):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def wait_send_settled(page, min_wait=3.5, max_wait=10.0):
+    """Чекає завершення фонової E2EE-відправки перед закриттям чату."""
+    start = time.time()
+    time.sleep(min_wait)
+    deadline = start + max_wait
+    while time.time() < deadline:
+        if not _has_sending_indicator(page):
+            return
+        time.sleep(0.5)
 
 
 def push_send(page, box, text, person):
@@ -2365,6 +2425,7 @@ def open_chat(page, person, pin_callback=None):
         )
     if box and not chat_matches_person(page, person):
         print("  відкрився інший чат")
+        close_chat(page)
         box = None
     if not box and account_restricted(page):
         return None
@@ -2384,6 +2445,7 @@ def open_chat(page, person, pin_callback=None):
 def open_composer(page, person, pin_callback=None):
     close_chat(page)
     open_profile(page, person)
+    close_chat(page)
     box = open_chat(page, person, pin_callback=pin_callback)
     if not box and account_restricted(page):
         return None, "Facebook просить підтвердити особу («Подтвердить личность») — розсилку зупинено для безпеки акаунта"
@@ -2411,6 +2473,7 @@ def send_one_detailed(
 ) -> tuple[bool, str, str]:
     """Відправляє привітання і повертає (ok, reason, screenshot_path)."""
     try:
+        close_extra_pages(page)
         box, reason = open_composer(page, person, pin_callback=pin_callback)
         text = render(person.greeting, person.fb_gender, templates=templates)
         print(" ", text.split("\n")[0])
@@ -2426,7 +2489,9 @@ def send_one_detailed(
             print(f"  FAIL: {msg}")
             shot_path = shot(page, person)
             return False, msg, shot_path
+        time.sleep(0.4)
         if push_send(page, box, text, person):
+            wait_send_settled(page)
             print("  підтверджено в чаті")
             return True, "", ""
         try:
@@ -2436,6 +2501,7 @@ def send_one_detailed(
         if still_there:
             print("  текст лишився в полі, набираю ще раз")
             if replace_with_typing(page, box, text) and push_send(page, box, text, person):
+                wait_send_settled(page)
                 print("  підтверджено в чаті")
                 return True, "", ""
         msg = "у відкритому чаті цього повідомлення немає"
@@ -2764,6 +2830,7 @@ def main(dry_run=False):
                 input("Залогінься і натисни Enter ")
             else:
                 print("Сесія Facebook вже є, продовжую.")
+            close_extra_pages(page)
             if dry_run:
                 print("Перевірка: повідомлення не відправляються.")
 
@@ -3207,6 +3274,27 @@ def check_names():
         fails += 1
     if not good_display_name("Анастасія Халецька"):
         print("FAIL нормальне ім'я відсіяне")
+        fails += 1
+    for status_word in ("Отправка", "Надсилання", "Sending"):
+        if not SENDING_STATUS_RE.search(status_word):
+            print(f"FAIL SENDING_STATUS_RE не впізнав {status_word}")
+            fails += 1
+    if SENDING_STATUS_RE.search("Настю, з твоїм днем! Бажаю гарного дня"):
+        print("FAIL SENDING_STATUS_RE спрацював на звичайному тексті")
+        fails += 1
+    for close_label in (
+        "Закрити чат",
+        "Закрыть чат",
+        "Close chat",
+        "Закрити вкладку",
+        "Закрыть вкладку",
+        "Close tab",
+    ):
+        if not CLOSE_CHAT_RE.search(close_label):
+            print(f"FAIL CLOSE_CHAT_RE не впізнав {close_label}")
+            fails += 1
+    if CLOSE_CHAT_RE.search("Закрити"):
+        print("FAIL CLOSE_CHAT_RE спрацював на загальному «Закрити»")
         fails += 1
 
     if fails:
