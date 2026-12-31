@@ -1696,9 +1696,9 @@ def cmd_send(args: argparse.Namespace) -> int:
                         delay = random.uniform(args.min_delay, args.max_delay)
                         print(f"  Пауза {delay:.1f} с...")
                         time.sleep(delay)
-                        if sent_in_run > 0 and sent_in_run % 10 == 0:
-                            extra_break = random.uniform(180.0, 300.0)
-                            print(f"  Перерва після 10 відправок: {extra_break:.1f} с...")
+                        if sent_in_run > 0 and sent_in_run % 25 == 0:
+                            extra_break = random.uniform(30.0, 50.0)
+                            print(f"  Перерва після 25 відправок: {extra_break:.1f} с...")
                             time.sleep(extra_break)
                 finally:
                     fb.close_chat(page)
@@ -2091,10 +2091,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_send = subparsers.add_parser("send", help="Надіслати привітання через Messenger")
     p_send.add_argument("--csv", default=DEFAULT_CSV_FILE, help="Шлях до CSV-файлу")
     p_send.add_argument("--greetings", default=DEFAULT_GREETINGS_FILE, help="Шлях до файлу шаблонів")
-    p_send.add_argument("--limit", type=int, default=30, help="Максимум відправок за запуск (типово 30)")
+    p_send.add_argument("--limit", type=int, default=30, help="Максимум відправок за запуск (типово 30; 0 = без ліміту)")
     p_send.add_argument("--dry-run", action="store_true", help="Відкрити чати і перевірити план без відправки")
-    p_send.add_argument("--min-delay", type=float, default=45.0, help="Мін. пауза між відправками (сек)")
-    p_send.add_argument("--max-delay", type=float, default=110.0, help="Макс. пауза між відправками (сек)")
+    p_send.add_argument("--min-delay", type=float, default=8.0, help="Мін. пауза між відправками в сек (типово 8)")
+    p_send.add_argument("--max-delay", type=float, default=12.0, help="Макс. пауза між відправками в сек (типово 12)")
 
     return parser
 
