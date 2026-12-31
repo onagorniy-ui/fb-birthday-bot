@@ -1046,7 +1046,7 @@ def analyze_export(
             and fb.is_cyrillic_name(vocative)
             else 0
         )
-        tone = "ty" if tier == "A" else "vy"
+        tone = "ty"
 
         rows.append(
             {
