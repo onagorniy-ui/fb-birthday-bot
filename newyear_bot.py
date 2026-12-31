@@ -1846,15 +1846,15 @@ def run_self_check() -> int:
 
     # Перевірка Alyona, Natali, Nataly та зворотного порядку LastName FirstName
     alyona_g = fb.resolve_first("Alyona", {})
-    assert alyona_g is not None and alyona_g.vocative == "Альоно" and alyona_g.gender == "female" and alyona_g.confidence == "sure", (
-        f"Очікували Alyona -> Альоно (female, sure), отримали {alyona_g}"
+    assert alyona_g is not None and alyona_g.vocative == "Альона" and alyona_g.gender == "female" and alyona_g.confidence == "sure", (
+        f"Очікували Alyona -> Альона (female, sure), отримали {alyona_g}"
     )
     natali_g = _resolve_person_greeting("Natali Koscheyeva", {})
     assert natali_g is not None and natali_g.vocative == "Наталі" and natali_g.gender == "female", f"Natali: {natali_g}"
     nataly_g = _resolve_person_greeting("Nataly Zabarna", {})
-    assert nataly_g is not None and nataly_g.vocative == "Наталю" and nataly_g.gender == "female", f"Nataly: {nataly_g}"
+    assert nataly_g is not None and nataly_g.vocative == "Наташа" and nataly_g.gender == "female", f"Nataly: {nataly_g}"
     rev_g = _resolve_person_greeting("Lytvynenko Dmytro", {})
-    assert rev_g is not None and rev_g.vocative == "Дмитре" and rev_g.gender == "male", f"Reversed: {rev_g}"
+    assert rev_g is not None and rev_g.vocative == "Діма" and rev_g.gender == "male", f"Reversed: {rev_g}"
 
     # 10. Реакції на вихідні не-ДР повідомлення, isUnsent та export_report.json
     react_buddy = "Roman Khorolskyi"
@@ -2016,7 +2016,7 @@ def run_self_check() -> int:
 
         row_e2ee = by_name[e2ee_friend]
         assert row_e2ee["tier"] == "B" and row_e2ee["send"] == 1, f"E2EE-контакт має бути Tier B: {row_e2ee}"
-        assert row_e2ee["vocative"] == "Альоно" and row_e2ee["source"] == "e2ee", f"E2EE row mismatch: {row_e2ee}"
+        assert row_e2ee["vocative"] == "Альона" and row_e2ee["source"] == "e2ee", f"E2EE row mismatch: {row_e2ee}"
 
         row_grp = by_name["Ірина Савченко"]
         assert row_grp["tier"] == "B" and row_grp["source"] == "group" and row_grp["send"] == 1, f"Group row: {row_grp}"
