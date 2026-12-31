@@ -28,6 +28,7 @@ import tempfile
 import time
 from typing import Any
 import unicodedata
+from urllib.parse import quote_plus
 import zipfile
 
 import birthday_bot_v5 as fb
@@ -36,6 +37,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_GREETINGS_FILE = os.path.join(ROOT, "newyear_greetings.txt")
 DEFAULT_CSV_FILE = os.path.join(ROOT, "newyear_targets.csv")
 DEFAULT_SENT_FILE = os.path.join(ROOT, "newyear_sent.json")
+DEFAULT_PROFILES_FILE = os.path.join(ROOT, "newyear_profiles.json")
 
 REQUIRED_POOLS = (
     "ТИ_ЧОЛОВІКИ",
@@ -193,10 +195,8 @@ COURTESY_MAX_LEN = 60
 
 TODAY_DIVIDER_RE = re.compile(r"^(?:сьогодні|сегодня|today)\b", re.IGNORECASE)
 OUTGOING_PREFIX_RE = re.compile(r"^(?:ви|вы|you)\s*:", re.IGNORECASE)
-MESSENGER_SEARCH_RE = re.compile(r"messenger", re.IGNORECASE)
-FACEBOOK_GLOBAL_SEARCH_RE = re.compile(r"(?:пошук\s+у|поиск\s+в|search)\s+facebook", re.IGNORECASE)
-SEARCH_MESSAGES_ROW_RE = re.compile(
-    r"(?:шукати\s+повідомлення|пошук\s+повідомлень|поиск\s+сообщений|search\s+messages)",
+FRIEND_OR_MSG_CARD_RE = re.compile(
+    r"\b(?:друг|друзі|друзья|friend|friends|повідомлення|сообщение|message)\b",
     re.IGNORECASE,
 )
 
@@ -1228,190 +1228,176 @@ def _extract_numeric_thread_id(thread_path: str) -> str | None:
     return None
 
 
-def _find_messenger_search_input(page: Any) -> Any | None:
-    """Шукає поле пошуку саме в сайдбарі Messenger (ігноруючи верхній пошук Facebook)."""
-    tier1: list[Any] = []
-    tier2: list[Any] = []
-    for frame in fb.main_frames(page):
-        for sel in (
-            'input[type="search"]',
-            'input[aria-label]',
-            'input[placeholder]',
-        ):
-            loc = frame.locator(sel)
-            try:
-                count = loc.count()
-            except Exception:
-                continue
-            for i in range(min(count, 16)):
-                el = loc.nth(i)
-                try:
-                    if not el.is_visible():
-                        continue
-                    label = " ".join(
-                        filter(
-                            None,
-                            [
-                                el.get_attribute("aria-label"),
-                                el.get_attribute("placeholder"),
-                            ],
-                        )
-                    )
-                    if FACEBOOK_GLOBAL_SEARCH_RE.search(label):
-                        continue
-                    box = el.bounding_box()
-                    if box is None or box["y"] < 55:
-                        continue
-                    if MESSENGER_SEARCH_RE.search(label):
-                        tier1.append(el)
-                    elif (el.get_attribute("type") == "search" or fb.SEARCH_RE.search(label)) and box["x"] < 460:
-                        tier2.append(el)
-                except Exception:
-                    continue
-    if tier1:
-        return tier1[0]
-    if tier2:
-        return tier2[0]
-    return None
-
-
-def _click_search_result(page: Any, display_name: str) -> bool:
-    """Очікує результати пошуку Messenger до 3.5с і клікає лише контакт у сайдбарі."""
+def load_profiles_cache(path: str = DEFAULT_PROFILES_FILE) -> dict[str, str]:
+    """Зчитує локальний кеш знайдених профілів {name: profile_url}."""
+    if not os.path.exists(path):
+        return {}
     try:
-        vw = page.evaluate("() => window.innerWidth || 1280")
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            return {
+                str(k): str(v)
+                for k, v in data.items()
+                if isinstance(k, str) and isinstance(v, str) and v.strip()
+            }
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {}
+
+
+def save_profiles_cache(path: str, cache: dict[str, str]) -> None:
+    """Атомарно зберігає кеш профілів у JSON."""
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(cache, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, path)
+
+
+def _pick_profile_from_search_cards(
+    cards: list[dict[str, str]],
+    display_name: str,
+) -> tuple[str, str] | None:
+    """Обирає найкращий профіль людини з карток результатів пошуку Facebook."""
+    ranked: list[tuple[tuple[int, int, int, int], str, str]] = []
+    seen_keys: set[str] = set()
+    for idx, card in enumerate(cards):
+        href = str(card.get("href") or "")
+        parsed = fb.parse_profile(href)
+        if parsed is None:
+            continue
+        clean_url, key = parsed
+        if key in seen_keys:
+            continue
+        link_text = fb.squish(str(card.get("text") or ""))
+        card_text = fb.squish(str(card.get("card_text") or ""))
+        if not (
+            fb.option_matches(link_text, display_name)
+            or fb.option_matches(card_text, display_name)
+        ):
+            continue
+        seen_keys.add(key)
+        score = (
+            0 if FRIEND_OR_MSG_CARD_RE.search(card_text) else 1,
+            0 if link_text.lower() == display_name.lower() else 1,
+            0 if fb.option_matches(link_text, display_name) else 1,
+            idx,
+        )
+        ranked.append((score, clean_url, key))
+
+    if not ranked:
+        return None
+    ranked.sort(key=lambda item: item[0])
+    return ranked[0][1], ranked[0][2]
+
+
+def _find_profile_url(page: Any, display_name: str) -> tuple[str, str] | None:
+    """Швидко знаходить профіль людини через /search/people/?q=... одним JS-викликом."""
+    search_url = f"https://www.facebook.com/search/people/?q={quote_plus(display_name)}"
+    fb.goto_page(page, search_url, timeout=45000)
+    try:
+        page.wait_for_selector('[role="main"]', timeout=10000)
     except Exception:
-        vw = 1280
-    max_x = max(460.0, float(vw) * 0.45)
-    deadline = time.time() + 3.5
-    selectors = (
-        'a[href*="/messages/"]',
-        '[role="option"]',
-        '[role="listbox"] [role="button"]',
-        '[role="row"]',
-        '[role="link"]',
-    )
-
-    while time.time() < deadline:
-        candidates: list[tuple[tuple[int, int, int, int], Any]] = []
-        for frame in fb.main_frames(page):
-            for sel in selectors:
-                loc = frame.locator(sel)
-                try:
-                    count = loc.count()
-                except Exception:
-                    continue
-                for i in range(min(count, 25)):
-                    el = loc.nth(i)
-                    try:
-                        if not el.is_visible():
-                            continue
-                        box = el.bounding_box()
-                        if box is None or box["y"] < 95 or box["x"] > max_x or box["height"] > 140:
-                            continue
-                        href = el.get_attribute("href") or ""
-                        if href and "/messages/" not in href:
-                            continue
-                        raw_txt = el.inner_text() or ""
-                        if not raw_txt or len(raw_txt) > 180:
-                            continue
-                        if SEARCH_MESSAGES_ROW_RE.search(raw_txt):
-                            continue
-                        lines = [line.strip() for line in raw_txt.splitlines() if line.strip()]
-                        if not lines:
-                            continue
-                        first_line = fb.squish(lines[0])
-                        full_txt = fb.squish(raw_txt)
-                        if not (
-                            fb.option_matches(first_line, display_name)
-                            or fb.option_matches(full_txt, display_name)
-                        ):
-                            continue
-                        score = (
-                            0 if first_line.lower() == display_name.lower() else 1,
-                            0 if "/messages/" in href else 1,
-                            0 if "," not in first_line else 1,
-                            len(first_line),
-                        )
-                        candidates.append((score, el))
-                    except Exception:
-                        continue
-
-        if candidates:
-            candidates.sort(key=lambda pair: pair[0])
-            for _score, el in candidates:
-                try:
-                    el.click()
-                    return True
-                except Exception:
-                    continue
-        time.sleep(0.25)
-    return False
-
-
-def _open_messenger_thread(
-    page: Any,
-    name: str,
-    thread_path: str,
-    vocative: str = "",
-) -> tuple[Any | None, str | None]:
-    person_stub = fb.Person(
-        name=name,
-        first=vocative or (name.split()[0] if name.split() else name),
-        profile_url="",
-        key="",
-    )
-
-    numeric_id = _extract_numeric_thread_id(thread_path)
-    if numeric_id:
-        fb.goto_page(page, f"https://www.facebook.com/messages/t/{numeric_id}", timeout=45000)
-        time.sleep(0.8)
-        if fb.account_restricted(page):
-            return None, "ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу"
-        fb.click_gate(page)
-        box = fb.wait_composer(page, timeout=15, person=person_stub)
-        if box:
-            return box, None
-
-    search_input = _find_messenger_search_input(page) if "/messages" in (page.url or "") else None
-    if "/messages" not in (page.url or "") or search_input is None:
-        fb.goto_page(page, "https://www.facebook.com/messages/", timeout=45000)
-        time.sleep(1.0)
-        if fb.account_restricted(page):
-            return None, "ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу"
-        search_input = _find_messenger_search_input(page)
-
-    if search_input is None:
-        return None, f"не знайшов поле пошуку в Messenger (url={page.url}, title={page.title()})"
-
-    search_input.click()
-    time.sleep(0.15)
-    page.keyboard.press("Meta+A")
-    page.keyboard.press("Backspace")
-    time.sleep(0.15)
-    page.keyboard.type(name, delay=random.randint(20, 45))
-
-    if not _click_search_result(page, name):
-        try:
-            page.keyboard.press("Escape")
-        except Exception:
-            pass
-        return None, f"не знайшов контакт у пошуку Messenger: {name}"
-
-    time.sleep(0.6)
+        pass
+    time.sleep(1.0)
     if fb.account_restricted(page):
-        return None, "ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу"
+        return None
 
-    fb.click_gate(page)
-    box = fb.wait_composer(page, timeout=15, person=person_stub)
-    if box is None:
-        if fb.account_restricted(page):
-            return None, "ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу"
-        return None, f"поле вводу повідомлення не з'явилось (url={page.url}, title={page.title()})"
-    return box, None
+    script = """() => {
+        const main = document.querySelector('[role="main"]') || document.body;
+        const anchors = Array.from(main.querySelectorAll('a[href]'));
+        const seen = new Set();
+        const out = [];
+        for (const a of anchors) {
+            if (a.closest('[role="banner"]') || a.closest('[role="navigation"]')) continue;
+            const rect = a.getBoundingClientRect();
+            if (rect.width < 2 || rect.height < 2) continue;
+            const href = a.href || a.getAttribute('href') || '';
+            if (!href || seen.has(href)) continue;
+            seen.add(href);
+            const text = (a.innerText || '').replace(/\\s+/g, ' ').trim();
+            let cardText = '';
+            const article = a.closest('[role="article"]');
+            if (article) {
+                cardText = (article.innerText || '').replace(/\\s+/g, ' ').trim();
+            } else {
+                let node = a.parentElement;
+                for (let depth = 0; depth < 6 && node && node !== main; depth++) {
+                    const r = node.getBoundingClientRect();
+                    const t = (node.innerText || '').replace(/\\s+/g, ' ').trim();
+                    if (r.height >= 50 && r.height <= 360 && t.length > 0 && t.length <= 400) {
+                        cardText = t;
+                        if (t.length >= text.length + 5) break;
+                    }
+                    node = node.parentElement;
+                }
+            }
+            if (!cardText) cardText = text;
+            if (cardText.length > 400) cardText = cardText.slice(0, 400);
+            out.push({ href, text, card_text: cardText });
+            if (out.length >= 30) break;
+        }
+        return out;
+    }"""
+    try:
+        cards = page.evaluate(script)
+    except Exception:
+        return None
+    if not isinstance(cards, list):
+        return None
+    return _pick_profile_from_search_cards(cards, display_name)
 
 
-def _has_incoming_message_today(page: Any, display_name: str) -> bool:
-    """Перевіряє в DOM Messenger, чи є вхідне повідомлення від контакта за сьогодні."""
+def _has_incoming_message_today(
+    page: Any,
+    display_name: str,
+    box: Any | None = None,
+) -> bool:
+    """Перевіряє у віджеті чату (або DOM Messenger), чи є вхідне повідомлення за сьогодні."""
+    if box is not None:
+        widget_script = """(el) => {
+            const todayRe = /^(сьогодні|сегодня|today)\\b/i;
+            const youSentRe = /^(ви надіслали|вы отправили|you sent)/i;
+            let container = el.closest('[role="dialog"]');
+            if (!container) {
+                let node = el.parentElement;
+                for (let depth = 0; depth < 8 && node && node !== document.body; depth++) {
+                    const r = node.getBoundingClientRect();
+                    if (r.height >= 260 && r.width >= 250 && r.width <= 560) {
+                        container = node;
+                    }
+                    node = node.parentElement;
+                }
+            }
+            if (!container) return false;
+            const cr = container.getBoundingClientRect();
+            const midX = cr.left + cr.width * 0.5;
+            let sawToday = false;
+            for (const item of container.querySelectorAll('div, span, h3, h4')) {
+                const txt = (item.innerText || '').replace(/\\s+/g, ' ').trim();
+                if (!txt || txt.length > 300) continue;
+                if (todayRe.test(txt)) {
+                    sawToday = true;
+                    continue;
+                }
+                if (!sawToday) continue;
+                if (item.closest('[contenteditable="true"]')) continue;
+                const r = item.getBoundingClientRect();
+                if (r.width < 12 || r.height < 12 || r.height > 260) continue;
+                if (r.left < midX && r.right < cr.right - 60 && !youSentRe.test(txt)) {
+                    if (!/^\\d{1,2}:\\d{2}$/.test(txt)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }"""
+        try:
+            if box.evaluate(widget_script):
+                return True
+        except Exception:
+            return False
+
     script = """(displayName) => {
         const todayRe = /^(сьогодні|сегодня|today)\\b/i;
         const outgoingRe = /^(ви|вы|you)\\s*:/i;
@@ -1589,6 +1575,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         return 1
 
     picker = TemplatePicker(pools)
+    profiles_cache = load_profiles_cache(DEFAULT_PROFILES_FILE)
     fb.cleanup_chrome_locks()
     os.makedirs(fb.PROFILE_DIR, exist_ok=True)
 
@@ -1610,7 +1597,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         try:
             page = fb.get_single_page(context)
             page.set_default_timeout(20000)
-            fb.goto_page(page, "https://www.facebook.com/messages/", timeout=45000)
+            fb.goto_page(page, "https://www.facebook.com/", timeout=45000)
             time.sleep(1.5)
 
             if fb.needs_login(page):
@@ -1619,7 +1606,7 @@ def cmd_send(args: argparse.Namespace) -> int:
                     return 1
                 print("Потрібен вхід у Facebook у вікні Chrome.")
                 input("Залогінься і натисни Enter ")
-                fb.goto_page(page, "https://www.facebook.com/messages/", timeout=45000)
+                fb.goto_page(page, "https://www.facebook.com/", timeout=45000)
                 time.sleep(1.5)
 
             fb.close_extra_pages(page)
@@ -1633,80 +1620,89 @@ def cmd_send(args: argparse.Namespace) -> int:
                 vocative = row["vocative"].strip()
                 gender = row["gender"].strip().lower()
                 tone = row["tone"].strip().lower()
-                thread_path = (row.get("thread_path") or "").strip()
 
                 template = picker.pick(tone, gender)
                 message = template.format(name=vocative)
                 print(f"\n[{idx}/{len(pending)}] {name} ({tone}, {gender}, «{vocative}»)")
 
-                box, reason = _open_messenger_thread(page, name, thread_path, vocative=vocative)
-                if fb.account_restricted(page):
-                    print("⛔ ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу. Зупиняюсь.")
-                    break
-                if reason or box is None:
-                    print(f"  ПРОПУСК: {reason or 'чат не відкрився'}")
-                    continue
-
-                match_status = fb.recipient_matches(page, name)
-                if match_status == "mismatch":
-                    print(f"  ПРОПУСК: заголовок чату не збігається з {name} ({page.title()})")
-                    continue
-                if match_status == "unknown" and not fb.option_matches(page.title() or "", name):
-                    print(f"  ПРОПУСК: не вдалося підтвердити отримувача {name} ({page.title()})")
-                    continue
-
-                if _has_incoming_message_today(page, name):
-                    print("  ПРОПУСК: контакт вже написав сьогодні")
-                    continue
-
-                print(f"  Текст: {message}")
-                if args.dry_run:
-                    print("  [DRY-RUN] Поле готове, повідомлення не відправляю.")
-                    continue
-
-                if not _type_with_human_cadence(page, box, message):
-                    print("  FAIL: не вдалося ввести текст у поле")
-                    fb.shot(page, fb.Person(name=name, first=vocative, profile_url="", key=""))
-                    continue
-
-                person_stub = fb.Person(name=name, first=vocative, profile_url="", key="")
-                time.sleep(random.uniform(0.4, 0.9))
-                if not fb.push_send(page, box, message, person_stub):
-                    print("  FAIL: доставка повідомлення не підтверджена")
-                    fb.shot(page, person_stub)
-                    continue
-
-                marker = fb.outgoing_marker(message)
                 try:
-                    current_box = fb.read_box(box)
-                except Exception:
-                    current_box = ""
-                chat_has_outgoing = (
-                    fb.sidebar_has_outgoing(page, name, marker)
-                    or fb.bubble_has_marker(page, marker)
-                )
-                if not fb.delivery_confirmed(current_box, message, chat_has_outgoing, on_thread=True):
-                    print("  FAIL: delivery_confirmed повернув False")
-                    fb.shot(page, person_stub)
-                    continue
+                    cached_url = profiles_cache.get(name, "")
+                    parsed = fb.parse_profile(cached_url) if cached_url else None
+                    if parsed is None:
+                        parsed = _find_profile_url(page, name)
+                        if fb.account_restricted(page):
+                            print("⛔ ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу. Зупиняюсь.")
+                            break
+                        if parsed is None:
+                            print(f"  ПРОПУСК: не знайшов профіль у пошуку Facebook: {name}")
+                            continue
+                        profiles_cache[name] = parsed[0]
+                        save_profiles_cache(DEFAULT_PROFILES_FILE, profiles_cache)
 
-                fb.wait_send_settled(page)
-                save_sent_record(DEFAULT_SENT_FILE, sent_state, row, message)
-                sent_in_run += 1
-                print("  ВІДПРАВЛЕНО й збережено у newyear_sent.json")
+                    profile_url, profile_key = parsed
+                    person = fb.Person(
+                        name=name,
+                        first=vocative,
+                        profile_url=profile_url,
+                        key=profile_key,
+                        greeting=fb.Greeting(
+                            vocative=vocative,
+                            gender=gender,
+                            confidence="sure",
+                            how="словник",
+                        ),
+                        fb_gender=gender,
+                        fb_gender_note="з CSV",
+                    )
 
-                if fb.account_restricted(page):
-                    print("⛔ ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу. Зупиняюсь.")
-                    break
+                    box, reason = fb.open_composer(page, person)
+                    if fb.account_restricted(page) or (reason and "підтвердити особу" in reason.lower()):
+                        print("⛔ ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу. Зупиняюсь.")
+                        break
+                    if reason or box is None:
+                        print(f"  ПРОПУСК: {reason or 'поле вводу не з\'явилось'}")
+                        continue
 
-                if idx < len(pending):
-                    delay = random.uniform(args.min_delay, args.max_delay)
-                    print(f"  Пауза {delay:.1f} с...")
-                    time.sleep(delay)
-                    if sent_in_run > 0 and sent_in_run % 10 == 0:
-                        extra_break = random.uniform(180.0, 300.0)
-                        print(f"  Перерва після 10 відправок: {extra_break:.1f} с...")
-                        time.sleep(extra_break)
+                    if _has_incoming_message_today(page, name, box=box):
+                        print("  ПРОПУСК: контакт вже написав сьогодні")
+                        continue
+
+                    print(f"  Текст: {message}")
+                    if args.dry_run:
+                        print("  [DRY-RUN] Поле готове, повідомлення не відправляю.")
+                        continue
+
+                    if not _type_with_human_cadence(page, box, message):
+                        print("  FAIL: не вдалося ввести текст у поле")
+                        fb.shot(page, person)
+                        continue
+
+                    time.sleep(random.uniform(0.35, 0.75))
+                    if not fb.push_send(page, box, message, person):
+                        print("  FAIL: доставка повідомлення не підтверджена")
+                        fb.shot(page, person)
+                        continue
+
+                    fb.wait_send_settled(page)
+                    save_sent_record(DEFAULT_SENT_FILE, sent_state, row, message)
+                    sent_in_run += 1
+                    print("  ВІДПРАВЛЕНО й збережено у newyear_sent.json")
+
+                    if fb.account_restricted(page):
+                        print("⛔ ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу. Зупиняюсь.")
+                        break
+
+                    if idx < len(pending):
+                        delay = random.uniform(args.min_delay, args.max_delay)
+                        print(f"  Пауза {delay:.1f} с...")
+                        time.sleep(delay)
+                        if sent_in_run > 0 and sent_in_run % 10 == 0:
+                            extra_break = random.uniform(180.0, 300.0)
+                            print(f"  Перерва після 10 відправок: {extra_break:.1f} с...")
+                            time.sleep(extra_break)
+                finally:
+                    fb.close_chat(page)
+                    fb.close_extra_pages(page)
         finally:
             context.close()
 
@@ -2046,15 +2042,21 @@ def run_self_check() -> int:
         assert loaded_rows[0]["name"] == friend_a
         assert "source" in loaded_rows[0]
 
-    # Перевірка фільтрів пошуку Messenger vs глобального пошуку Facebook
-    assert FACEBOOK_GLOBAL_SEARCH_RE.search("Пошук у Facebook")
-    assert FACEBOOK_GLOBAL_SEARCH_RE.search("Search Facebook")
-    assert not FACEBOOK_GLOBAL_SEARCH_RE.search("Пошук у Messenger")
-    assert not FACEBOOK_GLOBAL_SEARCH_RE.search("Search Messenger")
-    assert MESSENGER_SEARCH_RE.search("Пошук у Messenger")
-    assert MESSENGER_SEARCH_RE.search("Search Messenger")
-    assert SEARCH_MESSAGES_ROW_RE.search("Шукати повідомлення для Anastasiia")
-    assert SEARCH_MESSAGES_ROW_RE.search("Search messages for Anastasiia")
+    # Перевірка вибору профілю з результатів пошуку та кешу профілів
+    sample_cards = [
+        {"href": "https://www.facebook.com/groups/123456", "text": "Anastasiia Patalakha Group", "card_text": "Anastasiia Patalakha Group"},
+        {"href": "https://www.facebook.com/search/people/?q=Anastasiia", "text": "Anastasiia Patalakha", "card_text": "Search"},
+        {"href": "https://www.facebook.com/random.anastasiia", "text": "Anastasiia Patalakha", "card_text": "Anastasiia Patalakha Київ"},
+        {"href": "https://www.facebook.com/anastasiia.real", "text": "Anastasiia Patalakha", "card_text": "Anastasiia Patalakha · Друг · Повідомлення"},
+    ]
+    picked = _pick_profile_from_search_cards(sample_cards, "Anastasiia Patalakha")
+    assert picked == ("https://www.facebook.com/anastasiia.real", "user:anastasiia.real"), f"Picked wrong profile: {picked}"
+
+    with tempfile.TemporaryDirectory() as cache_dir:
+        cache_path = os.path.join(cache_dir, "profiles.json")
+        save_profiles_cache(cache_path, {"Anastasiia Patalakha": "https://www.facebook.com/anastasiia.real"})
+        loaded_cache = load_profiles_cache(cache_path)
+        assert loaded_cache == {"Anastasiia Patalakha": "https://www.facebook.com/anastasiia.real"}
 
     print("ok")
     return 0
