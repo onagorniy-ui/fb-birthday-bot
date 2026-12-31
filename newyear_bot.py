@@ -1505,11 +1505,32 @@ def _has_incoming_message_today(
     return False
 
 
-def _type_with_human_cadence(page: Any, box: Any, message: str) -> bool:
-    """Набирає текст із живим темпом (з фолбеком на put_text)."""
-    expected = fb.squish(message)
+def _fresh_composer(page: Any, person: Any = None) -> Any | None:
+    """Повертає свіжий локатор поля вводу чату після довантаження сторінки."""
     try:
-        box.click()
+        composers = fb.find_composers(page)
+    except Exception:
+        return None
+    if not composers:
+        return None
+    if person is not None:
+        for candidate in composers:
+            try:
+                if fb.composer_ready(page, candidate, person, trust_widget=True):
+                    return candidate
+            except Exception:
+                continue
+    return composers[0]
+
+
+def _type_with_human_cadence(
+    page: Any, box: Any, message: str, person: Any = None
+) -> tuple[bool, Any]:
+    """Набирає текст із живим темпом (з оновленням локатора та фолбеком на put_text)."""
+    expected = fb.squish(message)
+    active_box = box
+    try:
+        active_box.click(timeout=5000)
         time.sleep(0.25)
         page.keyboard.press("Meta+A")
         page.keyboard.press("Backspace")
@@ -1522,11 +1543,19 @@ def _type_with_human_cadence(page: Any, box: Any, message: str) -> bool:
                 page.keyboard.press("Shift+Enter")
                 time.sleep(random.uniform(0.15, 0.35))
         time.sleep(0.35)
-        if fb.read_box(box) == expected:
-            return True
+        if fb.read_box(active_box) == expected:
+            return True, active_box
     except Exception:
         pass
-    return fb.put_text(page, box, message)
+
+    refreshed = _fresh_composer(page, person)
+    if refreshed is not None:
+        active_box = refreshed
+    try:
+        ok = fb.put_text(page, active_box, message)
+    except Exception:
+        return False, active_box
+    return bool(ok), active_box
 
 
 def cmd_analyze(args: argparse.Namespace) -> int:
@@ -1695,6 +1724,7 @@ def cmd_send(args: argparse.Namespace) -> int:
                 message = template.format(name=vocative)
                 print(f"\n[{idx}/{len(pending)}] {name} ({tone}, {gender}, «{vocative}»)")
 
+                person = None
                 try:
                     cached_url = profiles_cache.get(name, "")
                     parsed = fb.parse_profile(cached_url) if cached_url else None
@@ -1768,7 +1798,8 @@ def cmd_send(args: argparse.Namespace) -> int:
                         print("  [DRY-RUN] Поле готове, повідомлення не відправляю.")
                         continue
 
-                    if not _type_with_human_cadence(page, box, message):
+                    typed_ok, box = _type_with_human_cadence(page, box, message, person=person)
+                    if not typed_ok:
                         print("  FAIL: не вдалося ввести текст у поле")
                         fb.shot(page, person)
                         continue
@@ -1796,6 +1827,13 @@ def cmd_send(args: argparse.Namespace) -> int:
                             extra_break = random.uniform(30.0, 50.0)
                             print(f"  Перерва після 25 відправок: {extra_break:.1f} с...")
                             time.sleep(extra_break)
+                except KeyboardInterrupt:
+                    raise
+                except Exception as exc:
+                    print(f"  FAIL: {exc}")
+                    if person is not None:
+                        fb.shot(page, person)
+                    continue
                 finally:
                     fb.close_chat(page)
                     fb.close_extra_pages(page)
