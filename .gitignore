@@ -5,6 +5,8 @@
 !.gitignore
 !README.md
 !birthday_bot_v5.py
+!newyear_bot.py
+!newyear_greetings.txt
 
 # Версія для Windows 11
 !windows/

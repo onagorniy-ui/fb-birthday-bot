@@ -135,298 +135,7 @@ def load_greetings(path=GREETINGS_FILE) -> tuple[str, str]:
     return parse_greetings_text(raw_text)
 
 
-# lemma: (стать, офіційне звертання, дружнє або None)
-# У текст іде дружнє, якщо воно є. Обидва варіанти — кирилиця.
-LEXICON = {
-    "олександр": ("male", "Олександре", "Сашо"),
-    "олексій": ("male", "Олексію", "Льошо"),
-    "андрій": ("male", "Андрію", None),
-    "дмитро": ("male", "Дмитре", "Дімо"),
-    "микола": ("male", "Миколо", "Колю"),
-    "михайло": ("male", "Михайле", "Мішо"),
-    "володимир": ("male", "Володимире", "Вово"),
-    "сергій": ("male", "Сергію", "Серьожо"),
-    "іван": ("male", "Іване", "Ваню"),
-    "роман": ("male", "Романе", "Ромо"),
-    "максим": ("male", "Максиме", "Максе"),
-    "євген": ("male", "Євгене", "Женю"),
-    "олег": ("male", "Олегу", None),
-    "петро": ("male", "Петре", None),
-    "василь": ("male", "Василю", None),
-    "ігор": ("male", "Ігоре", None),
-    "тарас": ("male", "Тарасе", None),
-    "богдан": ("male", "Богдане", None),
-    "назар": ("male", "Назаре", None),
-    "артем": ("male", "Артеме", None),
-    "денис": ("male", "Денисе", None),
-    "віталій": ("male", "Віталію", None),
-    "юрій": ("male", "Юрію", "Юро"),
-    "павло": ("male", "Павле", "Пашо"),
-    "анатолій": ("male", "Анатолію", "Толю"),
-    "валентин": ("male", "Валентине", None),
-    "григорій": ("male", "Григорію", "Гришо"),
-    "костянтин": ("male", "Костянтине", "Костю"),
-    "станіслав": ("male", "Станіславе", "Стасе"),
-    "руслан": ("male", "Руслане", None),
-    "вадим": ("male", "Вадиме", None),
-    "кирило": ("male", "Кириле", None),
-    "остап": ("male", "Остапе", None),
-    "лев": ("male", "Леве", None),
-    "ілля": ("male", "Ілле", None),
-    "микита": ("male", "Микито", None),
-    "данило": ("male", "Даниле", None),
-    "федір": ("male", "Федоре", None),
-    "степан": ("male", "Степане", None),
-    "ярослав": ("male", "Ярославе", None),
-    "владислав": ("male", "Владиславе", None),
-    "борис": ("male", "Борисе", None),
-    "гліб": ("male", "Глібе", None),
-    "тимофій": ("male", "Тимофію", "Тимо"),
-    "захар": ("male", "Захаре", None),
-    "пилип": ("male", "Пилипе", None),
-    "семен": ("male", "Семене", None),
-    "марко": ("male", "Марку", None),
-    "валерій": ("male", "Валерію", None),
-    "віктор": ("male", "Вікторе", None),
-    "геннадій": ("male", "Геннадію", "Гено"),
-    "едуард": ("male", "Едуарде", None),
-    "юлія": ("female", "Юліє", "Юлю"),
-    "олена": ("female", "Олено", "Лєно"),
-    "наталія": ("female", "Наталіє", "Наташо"),
-    "наталя": ("female", "Наталю", None),
-    "тетяна": ("female", "Тетяно", "Таню"),
-    "катерина": ("female", "Катерино", "Катю"),
-    "анастасія": ("female", "Анастасіє", "Настю"),
-    "марія": ("female", "Маріє", "Машо"),
-    "надія": ("female", "Надіє", "Надю"),
-    "ірина": ("female", "Ірино", "Іро"),
-    "світлана": ("female", "Світлано", "Свєто"),
-    "анна": ("female", "Анно", "Аню"),
-    "ганна": ("female", "Ганно", None),
-    "яна": ("female", "Яно", None),
-    "ольга": ("female", "Ольго", "Олю"),
-    "оксана": ("female", "Оксано", None),
-    "дарія": ("female", "Даріє", "Дашо"),
-    "софія": ("female", "Софіє", None),
-    "вікторія": ("female", "Вікторіє", "Віко"),
-    "аліна": ("female", "Аліно", None),
-    "поліна": ("female", "Поліно", None),
-    "крістіна": ("female", "Крістіно", None),
-    "христина": ("female", "Христино", None),
-    "аліса": ("female", "Алісо", None),
-    "валерія": ("female", "Валеріє", "Леро"),
-    "євгенія": ("female", "Євгеніє", "Женю"),
-    "галина": ("female", "Галино", "Галю"),
-    "людмила": ("female", "Людмило", "Людо"),
-    "лариса": ("female", "Ларисо", None),
-    "олеся": ("female", "Олесю", None),
-    "діана": ("female", "Діано", None),
-    "вероніка": ("female", "Вероніко", None),
-    "каріна": ("female", "Каріно", None),
-    "ангеліна": ("female", "Ангеліно", None),
-    "злата": ("female", "Злато", None),
-    "соломія": ("female", "Соломіє", None),
-    "мілана": ("female", "Мілано", None),
-    "таїсія": ("female", "Таїсіє", None),
-    "уляна": ("female", "Уляно", None),
-    "богдана": ("female", "Богдано", None),
-    "влада": ("female", "Владо", None),
-    "віра": ("female", "Віро", None),
-    "любов": ("female", "Любове", None),
-    "ніна": ("female", "Ніно", None),
-    "тамара": ("female", "Тамаро", None),
-    "жанна": ("female", "Жанно", None),
-    "інна": ("female", "Інно", None),
-    "ярослава": ("female", "Ярославо", None),
-    "маргарита": ("female", "Маргарито", None),
-    "олександра": ("female", "Олександро", "Сашо"),
-    "дарина": ("female", "Дарино", None),
-    "антоніна": ("female", "Антоніно", None),
-    "зоряна": ("female", "Зоряно", None),
-    "лілія": ("female", "Ліліє", None),
-    "марина": ("female", "Марино", None),
-    "снежана": ("female", "Снежано", None),
-    "ксенія": ("female", "Ксеніє", None),
-    "емілія": ("female", "Еміліє", None),
-    "руслана": ("female", "Руслано", None),
-    "єлизавета": ("female", "Єлизавето", "Лізо"),
-}
-
-# Латиниця, російське написання і зменшувальні, якими люди підписані у Facebook.
-ALIAS_GROUPS = {
-    "олександр": ["oleksandr", "oleksander", "alexander", "alexandr", "александр", "alex"],
-    "сергій": ["sergey", "serhii", "sergiy", "sergei", "сергей", "серьожа", "сережа", "серёжа", "serezha"],
-    "олексій": ["alexey", "alexei", "oleksii", "oleksiy", "алексей", "льоша", "леша", "лёша", "lesha"],
-    "андрій": ["andrey", "andrei", "andrii", "andriy", "андрей"],
-    "дмитро": ["dmitry", "dmitri", "dmytro", "dmitriy", "дмитрий", "діма", "дима", "dima"],
-    "микола": ["nikolay", "nikolai", "mykola", "миколай", "николай", "коля", "kolya"],
-    "михайло": ["mykhailo", "mikhail", "michael", "михаил", "міша", "миша", "misha"],
-    "володимир": ["volodymyr", "vladimir", "volodimir", "владимир", "вова", "володя", "vova"],
-    "іван": ["ivan", "ваня"],
-    "роман": ["roman", "рома"],
-    "максим": ["maxim", "maksym", "maksim", "макс"],
-    "євген": ["yevhen", "evgen", "evgeny", "евгений"],
-    "євгенія": ["yevheniia", "evgenia", "евгения"],
-    "олег": ["oleg", "oleh"],
-    "петро": ["petro", "petr", "пётр", "петр"],
-    "василь": ["vasyl", "vasiliy", "vasily", "василий"],
-    "ігор": ["igor", "ihor"],
-    "тарас": ["taras"],
-    "богдан": ["bohdan", "bogdan"],
-    "назар": ["nazar"],
-    "артем": ["artem", "artyom", "артём"],
-    "денис": ["denys", "denis"],
-    "віталій": ["vitalii", "vitaliy", "vitaly", "виталий"],
-    "юрій": ["yuriy", "yuri", "yurii", "юра", "yura"],
-    "павло": ["pavlo", "pavel", "паша", "pasha"],
-    "анатолій": ["anatoliy", "anatolii", "анатолий", "толя"],
-    "григорій": ["hryhorii", "grigory", "григорий", "гриша"],
-    "костянтин": ["kostiantyn", "konstantin", "константин", "костя"],
-    "станіслав": ["stanislav", "стас"],
-    "руслан": ["ruslan"],
-    "вадим": ["vadym", "vadim"],
-    "кирило": ["kyrylo", "kirill", "кирилл"],
-    "остап": ["ostap"],
-    "ілля": ["ilya", "illia", "илья"],
-    "микита": ["mykyta", "nikita", "никита"],
-    "данило": ["danylo", "danilo", "данила"],
-    "федір": ["fedor", "fedir", "фёдор", "федор"],
-    "степан": ["stepan"],
-    "ярослав": ["yaroslav"],
-    "владислав": ["vladyslav", "vladislav"],
-    "борис": ["borys", "boris"],
-    "гліб": ["hlib", "gleb"],
-    "тимофій": ["tymofii", "timofey", "тима"],
-    "захар": ["zakhar"],
-    "пилип": ["pylyp", "filipp"],
-    "семен": ["semen"],
-    "марко": ["marko"],
-    "валерій": ["valerii", "valeriy", "valery", "валерий"],
-    "віктор": ["viktor", "victor", "виктор"],
-    "геннадій": ["hennadii", "gennady", "геннадий", "гена"],
-    "едуард": ["eduard", "эдуард"],
-    "юлія": ["yulia", "yuliia", "yuliya", "julia", "юлия", "юля"],
-    "олена": ["elena", "olena", "yelena", "елена", "алёна", "алена", "лєна", "лена"],
-    "наталія": ["natalia", "nataliya", "nataliia", "natalya", "наталья", "наталия", "наташа", "natasha"],
-    "наталя": ["natalka"],
-    "тетяна": ["tatyana", "tetiana", "tetyana", "татьяна", "таня", "tanya", "tania"],
-    "катерина": ["kateryna", "katerina", "ekaterina", "catherine", "екатерина", "катя", "katya", "katia"],
-    "анастасія": ["anastasia", "anastasiia", "anastasiya", "анастасия", "настя", "nastya", "nastia"],
-    "марія": ["maria", "mariia", "mariya", "мария", "маша", "masha"],
-    "надія": ["nadia", "nadya", "nadiya", "nadiia", "надя"],
-    "ірина": ["iryna", "irina", "ирина", "іра", "ира", "ira"],
-    "світлана": ["svitlana", "svetlana", "светлана", "свєта", "света", "sveta"],
-    "анна": ["anna", "аня", "anya", "ania"],
-    "ганна": ["hanna"],
-    "яна": ["yana"],
-    "ольга": ["olha", "olga", "оля", "olya", "olia"],
-    "оксана": ["oksana"],
-    "дарія": ["daria", "dariia", "dariya", "darya", "дарья", "даша", "dasha"],
-    "софія": ["sofia", "sofiia", "sophia", "софия"],
-    "вікторія": ["victoria", "viktoriia", "viktoria", "viktoriya", "виктория", "віка", "вика", "vika"],
-    "аліна": ["alina"],
-    "поліна": ["polina"],
-    "крістіна": ["christina", "kristina"],
-    "христина": ["khrystyna", "chrystyna"],
-    "аліса": ["alisa", "alice"],
-    "валерія": ["valeria", "valeriya", "лера", "лєра", "lera"],
-    "галина": ["halyna", "galina", "галя", "galya"],
-    "людмила": ["liudmyla", "lyudmila", "ludmila", "люда", "lyuda", "luda"],
-    "лариса": ["larysa", "larisa"],
-    "олеся": ["olesia", "olesya"],
-    "діана": ["diana"],
-    "вероніка": ["veronika"],
-    "каріна": ["karina"],
-    "ангеліна": ["angelina"],
-    "злата": ["zlata"],
-    "соломія": ["solomiia", "solomiya"],
-    "мілана": ["milana"],
-    "уляна": ["uliana", "ulyana"],
-    "богдана": ["bohdana"],
-    "влада": ["vlada"],
-    "віра": ["vira"],
-    "любов": ["liubov", "lyubov"],
-    "ніна": ["nina"],
-    "тамара": ["tamara"],
-    "жанна": ["zhanna"],
-    "інна": ["inna"],
-    "ярослава": ["yaroslava"],
-    "маргарита": ["margarita"],
-    "олександра": ["oleksandra", "alexandra"],
-    "дарина": ["darina", "daryna"],
-    "антоніна": ["antonina"],
-    "зоряна": ["zoriana"],
-    "лілія": ["liliia", "liliya"],
-    "марина": ["maryna", "marina"],
-    "снежана": ["snezhana"],
-    "ксенія": ["kseniia", "ksenia", "ксения"],
-    "емілія": ["emiliia", "emilia"],
-    "руслана": ["ruslana"],
-    "єлизавета": ["yelyzaveta", "elizaveta", "елизавета", "лиза", "ліза"],
-}
-
-# Короткі імена, з яких не визначити стать. Самі не відправляються.
-UNSURE_FIRST = {"женя", "саша", "валя", "шура"}
-
-MASCULINE_A_YA = {
-    "микола",
-    "кузьма",
-    "лука",
-    "сава",
-    "фома",
-    "микита",
-    "никита",
-    "данила",
-    "ілля",
-    "илья",
-}
-
-CYR_RE = re.compile(r"^[А-Яа-яІіЇїЄєҐґ'’\-]+$")
-LAT_RE = re.compile(r"[A-Za-z]")
 CHOICE_RE = re.compile(r"^([+-])(\d+)([mfMF])?$")
-
-MULTI = [
-    ("shch", "щ"),
-    ("zgh", "зг"),
-    ("iia", "ія"),
-    ("zh", "ж"),
-    ("kh", "х"),
-    ("ts", "ц"),
-    ("ch", "ч"),
-    ("sh", "ш"),
-    ("yu", "ю"),
-    ("ya", "я"),
-    ("ye", "є"),
-    ("yi", "ї"),
-    ("iu", "ю"),
-    ("ia", "я"),
-    ("ie", "є"),
-]
-SINGLES = {
-    "a": "а",
-    "b": "б",
-    "v": "в",
-    "h": "г",
-    "g": "ґ",
-    "d": "д",
-    "e": "е",
-    "z": "з",
-    "y": "и",
-    "i": "і",
-    "k": "к",
-    "l": "л",
-    "m": "м",
-    "n": "н",
-    "o": "о",
-    "p": "п",
-    "r": "р",
-    "s": "с",
-    "t": "т",
-    "u": "у",
-    "f": "ф",
-    "'": "",
-    "’": "",
-}
 
 RESERVED_PATHS = {
     "events",
@@ -530,16 +239,6 @@ HEADER_GENERIC = {
 }
 
 
-def _aliases():
-    out = {}
-    for lemma, names in ALIAS_GROUPS.items():
-        out[lemma] = lemma
-        for name in names:
-            out[name.lower()] = lemma
-    return out
-
-
-ALIASES = _aliases()
 
 
 @dataclass
@@ -565,7 +264,657 @@ class AccountRestrictedError(RuntimeError):
     """Facebook тимчасово обмежив дії і просить підтвердити особу."""
 
 
-def cap_name(name):
+# === CANONICAL UKRAINIAN NAME ENGINE (synced) ===
+# lemma: (стать, літературне звертання, None)
+LEXICON: dict[str, tuple[str, str, str | None]] = {
+    # Чоловічі імена
+    "олександр": ("male", "Олександре", None),
+    "олексій": ("male", "Олексію", None),
+    "андрій": ("male", "Андрію", None),
+    "дмитро": ("male", "Дмитре", None),
+    "микола": ("male", "Миколо", None),
+    "михайло": ("male", "Михайле", None),
+    "володимир": ("male", "Володимире", None),
+    "сергій": ("male", "Сергію", None),
+    "іван": ("male", "Іване", None),
+    "роман": ("male", "Романе", None),
+    "максим": ("male", "Максиме", None),
+    "євген": ("male", "Євгене", None),
+    "олег": ("male", "Олеже", None),
+    "петро": ("male", "Петре", None),
+    "василь": ("male", "Василю", None),
+    "ігор": ("male", "Ігорю", None),
+    "тарас": ("male", "Тарасе", None),
+    "богдан": ("male", "Богдане", None),
+    "назар": ("male", "Назаре", None),
+    "артем": ("male", "Артеме", None),
+    "денис": ("male", "Денисе", None),
+    "віталій": ("male", "Віталію", None),
+    "юрій": ("male", "Юрію", None),
+    "павло": ("male", "Павле", None),
+    "анатолій": ("male", "Анатолію", None),
+    "валентин": ("male", "Валентине", None),
+    "григорій": ("male", "Григорію", None),
+    "костянтин": ("male", "Костянтине", None),
+    "станіслав": ("male", "Станіславе", None),
+    "руслан": ("male", "Руслане", None),
+    "вадим": ("male", "Вадиме", None),
+    "кирило": ("male", "Кириле", None),
+    "остап": ("male", "Остапе", None),
+    "лев": ("male", "Леве", None),
+    "ілля": ("male", "Ілле", None),
+    "микита": ("male", "Микито", None),
+    "данило": ("male", "Даниле", None),
+    "федір": ("male", "Федоре", None),
+    "степан": ("male", "Степане", None),
+    "ярослав": ("male", "Ярославе", None),
+    "владислав": ("male", "Владиславе", None),
+    "борис": ("male", "Борисе", None),
+    "гліб": ("male", "Глібе", None),
+    "тимофій": ("male", "Тимофію", None),
+    "захар": ("male", "Захаре", None),
+    "пилип": ("male", "Пилипе", None),
+    "семен": ("male", "Семене", None),
+    "марко": ("male", "Марку", None),
+    "валерій": ("male", "Валерію", None),
+    "віктор": ("male", "Вікторе", None),
+    "геннадій": ("male", "Геннадію", None),
+    "едуард": ("male", "Едуарде", None),
+    "в'ячеслав": ("male", "В'ячеславе", None),
+    "святослав": ("male", "Святославе", None),
+    "ростислав": ("male", "Ростиславе", None),
+    "мирослав": ("male", "Мирославе", None),
+    "борислав": ("male", "Бориславе", None),
+    "мстислав": ("male", "Мстиславе", None),
+    "леонід": ("male", "Леоніде", None),
+    "георгій": ("male", "Георгію", None),
+    "єгор": ("male", "Єгоре", None),
+    "арсен": ("male", "Арсене", None),
+    "арсеній": ("male", "Арсенію", None),
+    "матвій": ("male", "Матвію", None),
+    "орест": ("male", "Оресте", None),
+    "любомир": ("male", "Любомире", None),
+    "назарій": ("male", "Назарію", None),
+    "давид": ("male", "Давиде", None),
+    "тимур": ("male", "Тимуре", None),
+    "артур": ("male", "Артуре", None),
+    "марк": ("male", "Марку", None),
+    "яків": ("male", "Якове", None),
+    "юхим": ("male", "Юхиме", None),
+    "клим": ("male", "Климе", None),
+    "омелян": ("male", "Омеляне", None),
+    "родіон": ("male", "Родіоне", None),
+    "даниїл": ("male", "Даниїле", None),
+    "альберт": ("male", "Альберте", None),
+    "роберт": ("male", "Роберте", None),
+    "юліан": ("male", "Юліане", None),
+    "ян": ("male", "Яне", None),
+    "тиміш": ("male", "Тимоше", None),
+    "лукаш": ("male", "Лукаше", None),
+    "хома": ("male", "Хомо", None),
+    "іраклій": ("male", "Іраклію", None),
+    "інокентій": ("male", "Інокентію", None),
+    "захарій": ("male", "Захарію", None),
+    "лука": ("male", "Луко", None),
+    "кузьма": ("male", "Кузьмо", None),
+    "сава": ("male", "Саво", None),
+    "адам": ("male", "Адаме", None),
+    "ерік": ("male", "Еріку", None),
+    "ноа": ("male", "Ноа", None),
+    # Жіночі імена
+    "юлія": ("female", "Юліє", None),
+    "олена": ("female", "Олено", None),
+    "наталія": ("female", "Наталіє", None),
+    "наталя": ("female", "Наталю", None),
+    "тетяна": ("female", "Тетяно", None),
+    "катерина": ("female", "Катерино", None),
+    "анастасія": ("female", "Анастасіє", None),
+    "марія": ("female", "Маріє", None),
+    "надія": ("female", "Надіє", None),
+    "ірина": ("female", "Ірино", None),
+    "світлана": ("female", "Світлано", None),
+    "анна": ("female", "Анно", None),
+    "ганна": ("female", "Ганно", None),
+    "яна": ("female", "Яно", None),
+    "ольга": ("female", "Ольго", None),
+    "оксана": ("female", "Оксано", None),
+    "дарія": ("female", "Даріє", None),
+    "дар'я": ("female", "Дар'є", None),
+    "софія": ("female", "Софіє", None),
+    "вікторія": ("female", "Вікторіє", None),
+    "аліна": ("female", "Аліно", None),
+    "поліна": ("female", "Поліно", None),
+    "крістіна": ("female", "Крістіно", None),
+    "христина": ("female", "Христино", None),
+    "аліса": ("female", "Алісо", None),
+    "валерія": ("female", "Валеріє", None),
+    "євгенія": ("female", "Євгеніє", None),
+    "галина": ("female", "Галино", None),
+    "людмила": ("female", "Людмило", None),
+    "лариса": ("female", "Ларисо", None),
+    "олеся": ("female", "Олесю", None),
+    "діана": ("female", "Діано", None),
+    "вероніка": ("female", "Вероніко", None),
+    "каріна": ("female", "Каріно", None),
+    "ангеліна": ("female", "Ангеліно", None),
+    "злата": ("female", "Злато", None),
+    "соломія": ("female", "Соломіє", None),
+    "мілана": ("female", "Мілано", None),
+    "таїсія": ("female", "Таїсіє", None),
+    "уляна": ("female", "Уляно", None),
+    "богдана": ("female", "Богдано", None),
+    "влада": ("female", "Владо", None),
+    "віра": ("female", "Віро", None),
+    "любов": ("female", "Любове", None),
+    "ніна": ("female", "Ніно", None),
+    "тамара": ("female", "Тамаро", None),
+    "жанна": ("female", "Жанно", None),
+    "інна": ("female", "Інно", None),
+    "ярослава": ("female", "Ярославо", None),
+    "маргарита": ("female", "Маргарито", None),
+    "олександра": ("female", "Олександро", None),
+    "дарина": ("female", "Дарино", None),
+    "антоніна": ("female", "Антоніно", None),
+    "зоряна": ("female", "Зоряно", None),
+    "лілія": ("female", "Ліліє", None),
+    "марина": ("female", "Марино", None),
+    "сніжана": ("female", "Сніжано", None),
+    "ксенія": ("female", "Ксеніє", None),
+    "емілія": ("female", "Еміліє", None),
+    "руслана": ("female", "Руслано", None),
+    "єлизавета": ("female", "Єлизавето", None),
+    "леся": ("female", "Лесю", None),
+    "іванна": ("female", "Іванно", None),
+    "мар'яна": ("female", "Мар'яно", None),
+    "марта": ("female", "Марто", None),
+    "ярина": ("female", "Ярино", None),
+    "роксолана": ("female", "Роксолано", None),
+    "божена": ("female", "Божено", None),
+    "стефанія": ("female", "Стефаніє", None),
+    "єва": ("female", "Єво", None),
+    "алла": ("female", "Алло", None),
+    "неля": ("female", "Нелю", None),
+    "лідія": ("female", "Лідіє", None),
+    "зінаїда": ("female", "Зінаїдо", None),
+    "раїса": ("female", "Раїсо", None),
+    "клавдія": ("female", "Клавдіє", None),
+    "лада": ("female", "Ладо", None),
+    "майя": ("female", "Майє", None),
+    "мирослава": ("female", "Мирославо", None),
+    "владислава": ("female", "Владиславо", None),
+    "станіслава": ("female", "Станіславо", None),
+    "святослава": ("female", "Святославо", None),
+    "юліана": ("female", "Юліано", None),
+    "ліана": ("female", "Ліано", None),
+    "віолетта": ("female", "Віолетто", None),
+    "інеса": ("female", "Інесо", None),
+    "нонна": ("female", "Нонно", None),
+    "еліна": ("female", "Еліно", None),
+    "аміна": ("female", "Аміно", None),
+    "каміла": ("female", "Каміло", None),
+    "евеліна": ("female", "Евеліно", None),
+    "ніколь": ("female", "Ніколь", None),
+    "адель": ("female", "Адель", None),
+    "мішель": ("female", "Мішель", None),
+    "нінель": ("female", "Нінель", None),
+    "белла": ("female", "Белло", None),
+}
+
+# Короткі / зменшувальні форми, якими люди підписані у Facebook (перевіряються ДО ALIASES).
+SHORT_FORMS: dict[str, tuple[str, str]] = {
+    # Чоловічі короткі форми
+    "слава": ("male", "Славо"),
+    "slava": ("male", "Славо"),
+    "діма": ("male", "Дімо"),
+    "дима": ("male", "Дімо"),
+    "dima": ("male", "Дімо"),
+    "влад": ("male", "Владе"),
+    "vlad": ("male", "Владе"),
+    "макс": ("male", "Максе"),
+    "max": ("male", "Максе"),
+    "рома": ("male", "Ромо"),
+    "roma": ("male", "Ромо"),
+    "юра": ("male", "Юро"),
+    "yura": ("male", "Юро"),
+    "паша": ("male", "Пашо"),
+    "pasha": ("male", "Пашо"),
+    "коля": ("male", "Колю"),
+    "kolya": ("male", "Колю"),
+    "міша": ("male", "Мішо"),
+    "миша": ("male", "Мішо"),
+    "misha": ("male", "Мішо"),
+    "вова": ("male", "Вово"),
+    "vova": ("male", "Вово"),
+    "володя": ("male", "Володю"),
+    "стас": ("male", "Стасе"),
+    "stas": ("male", "Стасе"),
+    "костя": ("male", "Костю"),
+    "kostya": ("male", "Костю"),
+    "толя": ("male", "Толю"),
+    "tolya": ("male", "Толю"),
+    "гриша": ("male", "Гришо"),
+    "grisha": ("male", "Гришо"),
+    "гена": ("male", "Гено"),
+    "gena": ("male", "Гено"),
+    "ваня": ("male", "Ваню"),
+    "vanya": ("male", "Ваню"),
+    "вася": ("male", "Васю"),
+    "vasya": ("male", "Васю"),
+    "андрюша": ("male", "Андрюшо"),
+    "тіма": ("male", "Тімо"),
+    "тима": ("male", "Тімо"),
+    "льоша": ("male", "Льошо"),
+    "леша": ("male", "Льошо"),
+    "лёша": ("male", "Льошо"),
+    "lesha": ("male", "Льошо"),
+    "серьожа": ("male", "Серьожо"),
+    "сережа": ("male", "Серьожо"),
+    "серёжа": ("male", "Серьожо"),
+    "serezha": ("male", "Серьожо"),
+    "віталік": ("male", "Віталіку"),
+    "vitalik": ("male", "Віталіку"),
+    "костік": ("male", "Костіку"),
+    "kostik": ("male", "Костіку"),
+    "сашко": ("male", "Сашку"),
+    "sashko": ("male", "Сашку"),
+    "юрко": ("male", "Юрку"),
+    "yurko": ("male", "Юрку"),
+    "іванко": ("male", "Іванку"),
+    # Жіночі короткі форми
+    "катя": ("female", "Катю"),
+    "katya": ("female", "Катю"),
+    "katia": ("female", "Катю"),
+    "таня": ("female", "Таню"),
+    "tanya": ("female", "Таню"),
+    "tania": ("female", "Таню"),
+    "оля": ("female", "Олю"),
+    "olya": ("female", "Олю"),
+    "olia": ("female", "Олю"),
+    "юля": ("female", "Юлю"),
+    "yulya": ("female", "Юлю"),
+    "іра": ("female", "Іро"),
+    "ира": ("female", "Іро"),
+    "ira": ("female", "Іро"),
+    "віка": ("female", "Віко"),
+    "вика": ("female", "Віко"),
+    "vika": ("female", "Віко"),
+    "ліза": ("female", "Лізо"),
+    "лиза": ("female", "Лізо"),
+    "liza": ("female", "Лізо"),
+    "настя": ("female", "Настю"),
+    "nastya": ("female", "Настю"),
+    "nastia": ("female", "Настю"),
+    "маша": ("female", "Машо"),
+    "masha": ("female", "Машо"),
+    "даша": ("female", "Дашо"),
+    "dasha": ("female", "Дашо"),
+    "аня": ("female", "Аню"),
+    "anya": ("female", "Аню"),
+    "ania": ("female", "Аню"),
+    "галя": ("female", "Галю"),
+    "galya": ("female", "Галю"),
+    "надя": ("female", "Надю"),
+    "nadya": ("female", "Надю"),
+    "люда": ("female", "Людо"),
+    "lyuda": ("female", "Людо"),
+    "luda": ("female", "Людо"),
+    "наташа": ("female", "Наташо"),
+    "natasha": ("female", "Наташо"),
+    "наталка": ("female", "Наталко"),
+    "natalka": ("female", "Наталко"),
+    "лєна": ("female", "Оленко"),
+    "лена": ("female", "Оленко"),
+    "lena": ("female", "Оленко"),
+    "свєта": ("female", "Світланко"),
+    "света": ("female", "Світланко"),
+    "sveta": ("female", "Світланко"),
+    "лера": ("female", "Леро"),
+    "лєра": ("female", "Леро"),
+    "lera": ("female", "Леро"),
+    "зіна": ("female", "Зіно"),
+    "зина": ("female", "Зіно"),
+    "zina": ("female", "Зіно"),
+    "рая": ("female", "Раю"),
+    "raya": ("female", "Раю"),
+    "тоня": ("female", "Тоню"),
+    "tonya": ("female", "Тоню"),
+    "соня": ("female", "Соню"),
+    "sonya": ("female", "Соню"),
+    "тася": ("female", "Тасю"),
+    "ася": ("female", "Асю"),
+    "леся": ("female", "Лесю"),
+    "lesya": ("female", "Лесю"),
+    "lesia": ("female", "Лесю"),
+    "неля": ("female", "Нелю"),
+    "nelia": ("female", "Нелю"),
+    "nelya": ("female", "Нелю"),
+    # Двостатеві короткі форми (позначаються confidence="check", стать береться з профілю)
+    "саша": ("female", "Сашо"),
+    "sasha": ("female", "Сашо"),
+    "женя": ("female", "Женю"),
+    "zhenya": ("female", "Женю"),
+    "валя": ("female", "Валю"),
+    "valya": ("female", "Валю"),
+    "шура": ("female", "Шуро"),
+    "alex": ("male", "Сашо"),
+}
+
+# Латиниця та російське/варіантне написання повних імен.
+ALIAS_GROUPS: dict[str, list[str]] = {
+    "олександр": ["oleksandr", "oleksander", "alexander", "alexandr", "александр"],
+    "сергій": ["sergey", "serhii", "serhiy", "sergiy", "sergei", "сергей"],
+    "олексій": ["alexey", "alexei", "aleksey", "aleksei", "oleksii", "oleksiy", "алексей"],
+    "андрій": ["andrey", "andrei", "andrii", "andriy", "андрей"],
+    "дмитро": ["dmitry", "dmitri", "dmytro", "dmitriy", "дмитрий"],
+    "микола": ["nikolay", "nikolai", "mykola", "миколай", "николай"],
+    "михайло": ["mykhailo", "mikhail", "michael", "михаил"],
+    "володимир": ["volodymyr", "vladimir", "volodimir", "владимир"],
+    "іван": ["ivan"],
+    "роман": ["roman"],
+    "максим": ["maxim", "maksym", "maksim"],
+    "євген": ["yevhen", "yevhenii", "yevheniy", "evgen", "evgeny", "evgeniy", "eugene", "евгений"],
+    "євгенія": ["yevheniia", "yevheniya", "evgenia", "evgeniia", "evgeniya", "евгения"],
+    "олег": ["oleg", "oleh"],
+    "петро": ["petro", "petr", "пётр", "петр"],
+    "василь": ["vasyl", "vasiliy", "vasily", "василий"],
+    "ігор": ["igor", "ihor", "игорь"],
+    "тарас": ["taras"],
+    "богдан": ["bohdan", "bogdan"],
+    "назар": ["nazar"],
+    "артем": ["artem", "artyom", "артём"],
+    "денис": ["denys", "denis"],
+    "віталій": ["vitalii", "vitaliy", "vitaly", "виталий"],
+    "юрій": ["yuriy", "yuri", "yurii", "юрий"],
+    "павло": ["pavlo", "pavel"],
+    "анатолій": ["anatoliy", "anatolii", "анатолий"],
+    "валентин": ["valentyn", "valentin"],
+    "григорій": ["hryhorii", "hryhoriy", "grigory", "grigoriy", "григорий"],
+    "костянтин": ["kostiantyn", "konstantin", "константин"],
+    "станіслав": ["stanislav"],
+    "руслан": ["ruslan"],
+    "вадим": ["vadym", "vadim"],
+    "кирило": ["kyrylo", "kirill", "кирилл"],
+    "остап": ["ostap"],
+    "лев": ["lev"],
+    "ілля": ["ilya", "illia", "илья"],
+    "микита": ["mykyta", "nikita", "никита"],
+    "данило": ["danylo", "danilo", "данила"],
+    "федір": ["fedor", "fedir", "фёдор", "федор"],
+    "степан": ["stepan"],
+    "ярослав": ["yaroslav"],
+    "владислав": ["vladyslav", "vladislav"],
+    "борис": ["borys", "boris"],
+    "гліб": ["hlib", "gleb"],
+    "тимофій": ["tymofii", "tymofiy", "timofey", "тимофей"],
+    "захар": ["zakhar"],
+    "пилип": ["pylyp", "filipp", "филипп"],
+    "семен": ["semen", "semyon", "семён"],
+    "марко": ["marko"],
+    "валерій": ["valerii", "valeriy", "valery", "валерий"],
+    "віктор": ["viktor", "victor", "виктор"],
+    "геннадій": ["hennadii", "hennadiy", "gennady", "gennadiy", "геннадий"],
+    "едуард": ["eduard", "эдуард"],
+    "в'ячеслав": ["vyacheslav", "viacheslav", "вячеслав"],
+    "святослав": ["svyatoslav", "sviatoslav"],
+    "ростислав": ["rostyslav", "rostislav"],
+    "мирослав": ["myroslav", "miroslav"],
+    "борислав": ["boryslav", "borislav"],
+    "мстислав": ["mstyslav", "mstislav"],
+    "леонід": ["leonid", "леонид"],
+    "георгій": ["georgiy", "georgii", "georgy", "heorhii", "heorhiy", "георгий"],
+    "єгор": ["yegor", "yehor", "egor", "егор"],
+    "арсен": ["arsen"],
+    "арсеній": ["arsenii", "arseniy", "arseny", "арсений"],
+    "матвій": ["matvii", "matviy", "matvey", "матвей"],
+    "орест": ["orest"],
+    "любомир": ["liubomyr", "lyubomyr", "lubomyr"],
+    "назарій": ["nazarii", "nazariy", "назарий"],
+    "давид": ["davyd"],
+    "тимур": ["timur", "tymur"],
+    "артур": ["artur", "arthur"],
+    "марк": ["mark"],
+    "яків": ["yakiv", "yakov", "яков"],
+    "юхим": ["yukhym", "efim", "ефим"],
+    "клим": ["klym", "klim"],
+    "омелян": ["omelian", "omelyan", "емельян"],
+    "родіон": ["rodion"],
+    "даниїл": ["danyil", "daniil", "даниил"],
+    "альберт": ["albert"],
+    "юліан": ["yulian", "julian"],
+    "ян": ["yan"],
+    "тиміш": ["tymish"],
+    "лукаш": ["lukash"],
+    "хома": ["khoma", "foma", "фома"],
+    "іраклій": ["iraklii", "irakliy", "ираклий"],
+    "інокентій": ["inokentii", "innokentiy", "иннокентий"],
+    "захарій": ["zakharii", "zakhariy", "захарий"],
+    "лука": ["luka"],
+    "кузьма": ["kuzma"],
+    "сава": ["sava", "savva", "савва"],
+    "адам": ["adam"],
+    "ерік": ["erik", "eric"],
+    "ноа": ["noah"],
+    "юлія": ["yulia", "yuliia", "yuliya", "julia", "юлия"],
+    "олена": ["elena", "olena", "yelena", "елена", "алёна", "алена"],
+    "наталія": ["natalia", "nataliya", "nataliia", "natalya", "наталья", "наталия"],
+    "тетяна": ["tatyana", "tetiana", "tetyana", "татьяна"],
+    "катерина": ["kateryna", "katerina", "ekaterina", "catherine", "екатерина"],
+    "анастасія": ["anastasia", "anastasiia", "anastasiya", "анастасия"],
+    "марія": ["maria", "mariia", "mariya", "мария"],
+    "надія": ["nadia", "nadiya", "nadiia", "надежда"],
+    "ірина": ["iryna", "irina", "ирина"],
+    "світлана": ["svitlana", "svetlana", "светлана"],
+    "анна": ["anna"],
+    "ганна": ["hanna"],
+    "яна": ["yana"],
+    "ольга": ["olha", "olga"],
+    "оксана": ["oksana"],
+    "дарія": ["daria", "dariia", "dariya"],
+    "дар'я": ["darya", "дарья"],
+    "софія": ["sofia", "sofiia", "sofiya", "sophia", "софия"],
+    "вікторія": ["victoria", "viktoriia", "viktoria", "viktoriya", "виктория"],
+    "аліна": ["alina"],
+    "поліна": ["polina"],
+    "крістіна": ["christina", "kristina", "кристина"],
+    "христина": ["khrystyna", "chrystyna"],
+    "аліса": ["alisa", "alice", "алиса"],
+    "валерія": ["valeria", "valeriya", "валерия"],
+    "галина": ["halyna", "galina"],
+    "людмила": ["liudmyla", "lyudmila", "ludmila"],
+    "лариса": ["larysa", "larisa"],
+    "олеся": ["olesia", "olesya"],
+    "діана": ["diana"],
+    "вероніка": ["veronika"],
+    "каріна": ["karina"],
+    "ангеліна": ["angelina"],
+    "злата": ["zlata"],
+    "соломія": ["solomiia", "solomiya"],
+    "мілана": ["milana"],
+    "таїсія": ["taisiia", "taisiya", "taisia", "таисия"],
+    "уляна": ["uliana", "ulyana"],
+    "богдана": ["bohdana"],
+    "влада": ["vlada"],
+    "віра": ["vira"],
+    "любов": ["liubov", "lyubov"],
+    "ніна": ["nina"],
+    "тамара": ["tamara"],
+    "жанна": ["zhanna"],
+    "інна": ["inna"],
+    "ярослава": ["yaroslava"],
+    "маргарита": ["margarita"],
+    "олександра": ["oleksandra", "alexandra", "александра"],
+    "дарина": ["darina", "daryna"],
+    "антоніна": ["antonina"],
+    "зоряна": ["zoriana"],
+    "лілія": ["liliia", "liliya", "lilia", "лилия"],
+    "марина": ["maryna", "marina"],
+    "сніжана": ["snizhana", "snezhana", "снежана"],
+    "ксенія": ["kseniia", "ksenia", "ксения"],
+    "емілія": ["emiliia", "emilia"],
+    "руслана": ["ruslana"],
+    "єлизавета": ["yelyzaveta", "elizaveta", "елизавета"],
+    "іванна": ["ivanna"],
+    "мар'яна": ["maryana", "mariana"],
+    "марта": ["marta", "martha"],
+    "ярина": ["yaryna"],
+    "роксолана": ["roksolana"],
+    "божена": ["bozhena"],
+    "стефанія": ["stefaniia", "stefaniya", "stefania"],
+    "єва": ["eva", "yeva"],
+    "алла": ["alla"],
+    "лідія": ["lidiia", "lidia", "lidiya", "лидия"],
+    "зінаїда": ["zinaida"],
+    "раїса": ["raisa"],
+    "клавдія": ["klavdiia", "klavdiya"],
+    "лада": ["lada"],
+    "майя": ["maia", "maya", "майа"],
+    "мирослава": ["myroslava", "miroslava"],
+    "владислава": ["vladyslava", "vladislava"],
+    "станіслава": ["stanislava"],
+    "святослава": ["sviatoslava", "svyatoslava"],
+    "юліана": ["yuliana", "juliana"],
+    "ліана": ["liana"],
+    "віолетта": ["violetta", "violeta"],
+    "інеса": ["inesa", "inessa"],
+    "нонна": ["nonna"],
+    "еліна": ["elina"],
+    "аміна": ["amina"],
+    "каміла": ["kamila", "camila"],
+    "евеліна": ["evelina"],
+    "адель": ["adele", "adelle"],
+    "нінель": ["ninel"],
+    "белла": ["bella"],
+}
+
+# Двостатеві імена, за якими стать не визначається без профілю.
+UNSURE_FIRST: set[str] = {
+    "женя",
+    "саша",
+    "валя",
+    "шура",
+    "alex",
+    "sasha",
+    "zhenya",
+    "valya",
+}
+
+MASCULINE_A_YA: set[str] = {
+    "микола",
+    "кузьма",
+    "лука",
+    "сава",
+    "фома",
+    "хома",
+    "микита",
+    "никита",
+    "данила",
+    "ілля",
+    "илья",
+    "слава",
+    "вася",
+    "андрюша",
+    "ноа",
+}
+
+FEMALE_INDECLINABLE_CYR: set[str] = {
+    "мері",
+    "емілі",
+    "кейт",
+    "рейчел",
+    "ніколь",
+    "мішель",
+    "адель",
+    "нінель",
+    "грейс",
+    "карен",
+    "сьюзан",
+    "елізабет",
+    "дженніфер",
+    "джейн",
+    "ненсі",
+    "клої",
+    "люсі",
+    "лілі",
+    "ешлі",
+    "джулі",
+    "стефані",
+    "кейті",
+}
+
+MALE_INDECLINABLE_O: set[str] = {
+    "джо",
+    "лео",
+    "бруно",
+    "матео",
+    "ніко",
+    "уго",
+    "отто",
+    "паоло",
+}
+
+CYR_RE = re.compile(r"^[А-Яа-яІіЇїЄєҐґ'’ʼ\-]+$")
+LAT_RE = re.compile(r"[A-Za-z]")
+
+MULTI: list[tuple[str, str]] = [
+    ("shch", "щ"),
+    ("zgh", "зг"),
+    ("iia", "ія"),
+    ("zh", "ж"),
+    ("kh", "х"),
+    ("ts", "ц"),
+    ("ch", "ч"),
+    ("sh", "ш"),
+    ("yu", "ю"),
+    ("ya", "я"),
+    ("ye", "є"),
+    ("yi", "ї"),
+    ("iu", "ю"),
+    ("ia", "я"),
+    ("ie", "є"),
+]
+SINGLES: dict[str, str] = {
+    "a": "а",
+    "b": "б",
+    "v": "в",
+    "h": "г",
+    "g": "г",
+    "d": "д",
+    "e": "е",
+    "z": "з",
+    "y": "и",
+    "i": "і",
+    "k": "к",
+    "l": "л",
+    "m": "м",
+    "n": "н",
+    "o": "о",
+    "p": "п",
+    "r": "р",
+    "s": "с",
+    "t": "т",
+    "u": "у",
+    "f": "ф",
+    "'": "",
+    "’": "",
+    "ʼ": "",
+}
+
+
+def _aliases() -> dict[str, str]:
+    out: dict[str, str] = {}
+    for lemma, names in ALIAS_GROUPS.items():
+        out[lemma] = lemma
+        for name in names:
+            out[name.lower()] = lemma
+    for lemma in LEXICON:
+        out.setdefault(lemma, lemma)
+    return out
+
+
+ALIASES: dict[str, str] = _aliases()
+
+
+def cap_name(name: str) -> str:
     parts = []
     for chunk in name.split("-"):
         if not chunk:
@@ -575,17 +924,19 @@ def cap_name(name):
     return "-".join(parts)
 
 
-def is_cyrillic_name(name):
+def is_cyrillic_name(name: str) -> bool:
     return bool(name) and bool(CYR_RE.fullmatch(name)) and not LAT_RE.search(name)
 
 
-def spoken_form(entry):
+def spoken_form(entry: tuple[str, str, str | None]) -> str:
     _gender, formal, friendly = entry
     return friendly or formal
 
 
-def guess_gender(name):
-    key = name.lower()
+def guess_gender(name: str) -> str:
+    key = name.lower().replace("’", "'").replace("ʼ", "'")
+    if key in FEMALE_INDECLINABLE_CYR:
+        return "female"
     if key in MASCULINE_A_YA:
         return "male"
     if key.endswith(("а", "я")):
@@ -593,54 +944,71 @@ def guess_gender(name):
     return "male"
 
 
-def vocative_by_rules(name, gender):
+def vocative_by_rules(name: str, gender: str) -> str:
+    if not name:
+        return name
+    key = name.lower().replace("’", "'").replace("ʼ", "'")
+    if (
+        key in FEMALE_INDECLINABLE_CYR
+        or key in MALE_INDECLINABLE_O
+        or key == "ноа"
+        or key.endswith(("і", "ї", "у", "ю", "е", "є"))
+    ):
+        return name
     if gender == "female":
-        if name.endswith("ія"):
+        if key == "любов":
+            return "Любове"
+        if key.endswith("ія"):
             return name[:-2] + "іє"
         if (
-            name.endswith("я")
-            and len(name) >= 2
-            and len(name) <= 6
-            and name[-2].lower() not in "аеєиіїоуюя"
+            key.endswith("я")
+            and 2 <= len(name) <= 6
+            and name[-2].lower() not in "аеєиіїоуюя'’ʼ"
         ):
             return name[:-1] + "ю"
-        if name.endswith("я"):
+        if key.endswith("я") and len(name) >= 2 and name[-2].lower() in "аеєиіїоуюя'’ʼ":
+            return name[:-1] + "є"
+        if key.endswith("я"):
             return name[:-1] + "е"
-        if name.endswith("а"):
+        if key.endswith("а"):
             return name[:-1] + "о"
-        if name.lower() == "любов":
-            return "Любове"
         return name
-    if name.endswith("й"):
+    if key.endswith("й"):
         return name[:-1] + "ю"
-    if name.endswith("ь"):
+    if key.endswith("ь"):
         return name[:-1] + "ю"
-    if name.endswith("я"):
+    if key.endswith("я"):
         return name[:-1] + "е"
-    if name.endswith("а"):
+    if key.endswith("а"):
         return name[:-1] + "о"
-    if name.endswith("о"):
+    if key.endswith("о"):
         if len(name) >= 2 and name[-2].lower() in "гкх":
             return name[:-1] + "у"
         return name[:-1] + "е"
+    if key.endswith("ів") and len(name) >= 4 and key not in {"стів"}:
+        return name[:-2] + "ове"
+    if key.endswith("іш") and len(name) >= 4 and key not in {"кріш"}:
+        return name[:-2] + "оше"
     if name[-1].lower() in "гкх":
         return name + "у"
     return name + "е"
 
 
-def grammar_greeting(name, how, gender=None, confidence="check"):
+def grammar_greeting(
+    name: str, how: str, gender: str | None = None, confidence: str = "check"
+) -> Greeting | None:
     pretty = cap_name(name)
     gender = gender or guess_gender(pretty)
     vocative = vocative_by_rules(pretty, gender)
     if not is_cyrillic_name(vocative):
         return None
-    if pretty.lower() in UNSURE_FIRST:
+    if pretty.lower().replace("’", "'").replace("ʼ", "'") in UNSURE_FIRST:
         confidence = "check"
     return Greeting(vocative, gender, confidence, how)
 
 
 # Англійські імена, які ліпше перекласти готовим українським відповідником.
-EN_NAMES = {
+EN_NAMES: dict[str, str] = {
     "john": "Джон",
     "johnny": "Джонні",
     "jane": "Джейн",
@@ -738,7 +1106,7 @@ EN_NAMES = {
     "alice": "Аліса",
 }
 
-FEMALE_LATIN = {
+FEMALE_LATIN: set[str] = {
     "kate",
     "katie",
     "jane",
@@ -778,7 +1146,7 @@ FEMALE_LATIN = {
     "julie",
 }
 
-EN_MULTI = [
+EN_MULTI: list[tuple[str, str]] = [
     ("shch", "щ"),
     ("tch", "ч"),
     ("sch", "ш"),
@@ -813,7 +1181,7 @@ EN_MULTI = [
     ("yi", "ї"),
     ("yu", "ю"),
 ]
-EN_SINGLE = {
+EN_SINGLE: dict[str, str] = {
     "a": "а",
     "b": "б",
     "d": "д",
@@ -840,15 +1208,15 @@ EN_SINGLE = {
 }
 
 
-def latin_gender(name):
+def latin_gender(name: str) -> str:
     key = name.lower()
     if key in FEMALE_LATIN or key.endswith(("a", "ia", "ie")):
         return "female"
     return "male"
 
 
-def translate_latin(name):
-    key = name.lower().replace("’", "'").replace("'", "")
+def translate_latin(name: str) -> str | None:
+    key = name.lower().replace("’", "'").replace("ʼ", "'").replace("'", "")
     if key in EN_NAMES:
         return EN_NAMES[key]
     raw = key
@@ -895,21 +1263,35 @@ def translate_latin(name):
     return cap_name(result)
 
 
-def greeting_from_ukrainian(name, how, gender=None, confidence="sure"):
-    lemma = ALIASES.get(name.lower())
-    if lemma is None and name.lower() in LEXICON:
-        lemma = name.lower()
+def greeting_from_ukrainian(
+    name: str, how: str, gender: str | None = None, confidence: str = "sure"
+) -> Greeting | None:
+    key = name.lower().replace("’", "'").replace("ʼ", "'")
+    if key in SHORT_FORMS:
+        short_gender, short_voc = SHORT_FORMS[key]
+        if is_cyrillic_name(short_voc):
+            conf = "check" if key in UNSURE_FIRST else "sure"
+            return Greeting(short_voc, short_gender, conf, "словник")
+    lemma = ALIASES.get(key)
+    if lemma is None and key in LEXICON:
+        lemma = key
     if lemma in LEXICON:
         lex_gender, formal, friendly = LEXICON[lemma]
         said = friendly or formal
         if is_cyrillic_name(said):
-            return Greeting(said, lex_gender, "sure", "словник")
+            conf = "check" if key in UNSURE_FIRST else "sure"
+            return Greeting(said, lex_gender, conf, "словник")
     return grammar_greeting(name, how, gender=gender, confidence=confidence)
 
 
-def latin_to_cyr(name):
-    raw = name.lower().replace("’", "'").replace("'", "")
-    if raw.endswith("ia") and not raw.endswith("iia"):
+def latin_to_cyr(name: str) -> str | None:
+    raw = name.lower().replace("’", "'").replace("ʼ", "'").replace("'", "")
+    if (
+        len(raw) >= 5
+        and raw.endswith("ia")
+        and not raw.endswith("iia")
+        and not raw.endswith(("sia", "lia", "nya", "sya", "lya", "tya", "dya"))
+    ):
         raw = raw[:-2] + "iia"
     out = []
     i = 0
@@ -947,6 +1329,64 @@ def latin_to_cyr(name):
     return cap_name(result)
 
 
+def resolve_first(first: str, overrides: dict[str, dict[str, str]] | None = None) -> Greeting | None:
+    raw = first.strip(".,!?:;«»\"'").replace("’", "'").replace("ʼ", "'")
+    key = raw.lower()
+    learned = overrides if overrides is not None else {}
+    if key in learned:
+        item = learned[key]
+        return Greeting(item["vocative"], item["gender"], "sure", "запам'ятано")
+
+    if key in SHORT_FORMS:
+        short_gender, short_voc = SHORT_FORMS[key]
+        if is_cyrillic_name(short_voc):
+            conf = "check" if key in UNSURE_FIRST else "sure"
+            return Greeting(short_voc, short_gender, conf, "словник")
+
+    lemma = ALIASES.get(key)
+    cyr_guess = None
+    if lemma is None and is_cyrillic_name(key):
+        lemma = key if key in LEXICON else None
+        if lemma is None:
+            greeting = grammar_greeting(key, "правило")
+            if greeting and key in UNSURE_FIRST:
+                greeting.confidence = "check"
+            return greeting
+    if lemma is None and LAT_RE.search(key):
+        english = key in EN_NAMES or bool(re.search(r"[jwxqc]|ck|th|ph", key))
+        if not english:
+            cyr_guess = latin_to_cyr(raw)
+            if cyr_guess:
+                lk = cyr_guess.lower()
+                if lk in SHORT_FORMS:
+                    short_gender, short_voc = SHORT_FORMS[lk]
+                    if is_cyrillic_name(short_voc):
+                        conf = "check" if (key in UNSURE_FIRST or lk in UNSURE_FIRST) else "sure"
+                        return Greeting(short_voc, short_gender, conf, "словник")
+                lemma = ALIASES.get(lk)
+                if lemma is None and lk in LEXICON:
+                    lemma = lk
+                if lemma is None:
+                    return greeting_from_ukrainian(
+                        cyr_guess, "переклад", gender=latin_gender(key), confidence="sure"
+                    )
+        if lemma is None:
+            translated = translate_latin(raw)
+            if translated:
+                return greeting_from_ukrainian(
+                    translated, "переклад", gender=latin_gender(key), confidence="sure"
+                )
+    if lemma in LEXICON:
+        gender, formal, friendly = LEXICON[lemma]
+        said = friendly or formal
+        if not is_cyrillic_name(said):
+            return None
+        confidence = "check" if key in UNSURE_FIRST else "sure"
+        return Greeting(said, gender, confidence, "словник")
+    return None
+# === END CANONICAL UKRAINIAN NAME ENGINE ===
+
+
 def load_overrides():
     if not os.path.exists(OVERRIDES_FILE):
         return {}
@@ -976,51 +1416,6 @@ def save_override(first, vocative, gender):
     with open(OVERRIDES_FILE, "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=2)
 
-
-def resolve_first(first, overrides=None):
-    raw = first.strip(".,!?:;«»\"'").replace("’", "'")
-    key = raw.lower()
-    learned = overrides if overrides is not None else {}
-    if key in learned:
-        item = learned[key]
-        return Greeting(item["vocative"], item["gender"], "sure", "запам'ятано")
-
-    lemma = ALIASES.get(key)
-    cyr_guess = None
-    if lemma is None and is_cyrillic_name(key):
-        lemma = key if key in LEXICON else None
-        if lemma is None:
-            greeting = grammar_greeting(key, "правило")
-            if greeting and key in UNSURE_FIRST:
-                greeting.confidence = "check"
-            return greeting
-    if lemma is None and LAT_RE.search(key):
-        english = key in EN_NAMES or re.search(r"[jwxqc]|ck|th|ph", key)
-        if not english:
-            cyr_guess = latin_to_cyr(raw)
-            if cyr_guess:
-                lk = cyr_guess.lower()
-                lemma = ALIASES.get(lk)
-                if lemma is None and lk in LEXICON:
-                    lemma = lk
-                if lemma is None:
-                    return greeting_from_ukrainian(
-                        cyr_guess, "переклад", gender=latin_gender(key), confidence="sure"
-                    )
-        if lemma is None:
-            translated = translate_latin(raw)
-            if translated:
-                return greeting_from_ukrainian(
-                    translated, "переклад", gender=latin_gender(key), confidence="sure"
-                )
-    if lemma in LEXICON:
-        gender, formal, friendly = LEXICON[lemma]
-        said = friendly or formal
-        if not is_cyrillic_name(said):
-            return None
-        confidence = "check" if key in UNSURE_FIRST else "sure"
-        return Greeting(said, gender, confidence, "словник")
-    return None
 
 
 def render(greeting, gender=None, templates=None):
@@ -2519,32 +2914,37 @@ def check_names():
             fails += 1
 
     cases = [
-        ("Sergey", "Серьожо", "male", "sure"),
-        ("Serhii", "Серьожо", "male", "sure"),
-        ("Анастасія", "Настю", "female", "sure"),
-        ("Anastasia", "Настю", "female", "sure"),
-        ("Anastasiia", "Настю", "female", "sure"),
-        ("Yulia", "Юлю", "female", "sure"),
-        ("Юлия", "Юлю", "female", "sure"),
-        ("Alexander", "Сашо", "male", "sure"),
-        ("Oleksandr", "Сашо", "male", "sure"),
-        ("Michael", "Мішо", "male", "sure"),
+        ("Sergey", "Сергію", "male", "sure"),
+        ("Serhii", "Сергію", "male", "sure"),
+        ("Анастасія", "Анастасіє", "female", "sure"),
+        ("Anastasia", "Анастасіє", "female", "sure"),
+        ("Anastasiia", "Анастасіє", "female", "sure"),
+        ("Настя", "Настю", "female", "sure"),
+        ("Yulia", "Юліє", "female", "sure"),
+        ("Юлия", "Юліє", "female", "sure"),
+        ("Юля", "Юлю", "female", "sure"),
+        ("Alexander", "Олександре", "male", "sure"),
+        ("Oleksandr", "Олександре", "male", "sure"),
+        ("Michael", "Михайле", "male", "sure"),
         ("Christina", "Крістіно", "female", "sure"),
         ("Khrystyna", "Христино", "female", "sure"),
-        ("Mykola", "Колю", "male", "sure"),
+        ("Mykola", "Миколо", "male", "sure"),
         ("Коля", "Колю", "male", "sure"),
-        ("Ivan", "Ваню", "male", "sure"),
-        ("Nadia", "Надю", "female", "sure"),
-        ("Natalia", "Наташо", "female", "sure"),
+        ("Ivan", "Іване", "male", "sure"),
+        ("Nadia", "Надіє", "female", "sure"),
+        ("Natalia", "Наталіє", "female", "sure"),
         ("Oksana", "Оксано", "female", "sure"),
-        ("Тетяна", "Таню", "female", "sure"),
+        ("Тетяна", "Тетяно", "female", "sure"),
+        ("Олена", "Олено", "female", "sure"),
+        ("Світлана", "Світлано", "female", "sure"),
         ("Ілля", "Ілле", "male", "sure"),
         ("Микита", "Микито", "male", "sure"),
-        ("Марія", "Машо", "female", "sure"),
-        ("Євген", "Женю", "male", "sure"),
+        ("Марія", "Маріє", "female", "sure"),
+        ("Євген", "Євгене", "male", "sure"),
         ("Софія", "Софіє", "female", "sure"),
-        ("Вікторія", "Віко", "female", "sure"),
-        ("Олег", "Олегу", "male", "sure"),
+        ("Вікторія", "Вікторіє", "female", "sure"),
+        ("Олег", "Олеже", "male", "sure"),
+        ("Ігор", "Ігорю", "male", "sure"),
         ("Петро", "Петре", "male", "sure"),
         ("Андрій", "Андрію", "male", "sure"),
         ("Andrii", "Андрію", "male", "sure"),
@@ -2557,13 +2957,35 @@ def check_names():
         ("David", "Девіде", "male", "sure"),
         ("Kate", "Кейт", "female", "sure"),
         ("Christopher", "Крістофере", "male", "sure"),
-        ("Ann", "Аню", "female", "sure"),
+        ("Ann", "Анно", "female", "sure"),
         ("Ира", "Іро", "female", "sure"),
         ("Ira", "Іро", "female", "sure"),
         ("Валерій", "Валерію", "male", "sure"),
         ("Дима", "Дімо", "male", "sure"),
         ("Вика", "Віко", "female", "sure"),
-        ("Света", "Свєто", "female", "sure"),
+        ("Света", "Світланко", "female", "sure"),
+        ("Катя", "Катю", "female", "sure"),
+        # Regression cases for all 7 linguistic bug classes
+        ("Слава", "Славо", "male", "sure"),
+        ("Slava", "Славо", "male", "sure"),
+        ("В'ячеслав", "В'ячеславе", "male", "sure"),
+        ("Viacheslav", "В'ячеславе", "male", "sure"),
+        ("Дар'я", "Дар'є", "female", "sure"),
+        ("Дарʼя", "Дар'є", "female", "sure"),
+        ("Яків", "Якове", "male", "sure"),
+        ("Тиміш", "Тимоше", "male", "sure"),
+        ("Сніжана", "Сніжано", "female", "sure"),
+        ("Снежана", "Сніжано", "female", "sure"),
+        ("Джо", "Джо", "male", "check"),
+        ("Генрі", "Генрі", "male", "check"),
+        ("Мері", "Мері", "female", "check"),
+        ("Ніколь", "Ніколь", "female", "sure"),
+        ("Yegor", "Єгоре", "male", "sure"),
+        ("Georgiy", "Георгію", "male", "sure"),
+        ("Lesia", "Лесю", "female", "sure"),
+        ("Хома", "Хомо", "male", "sure"),
+        ("Вася", "Васю", "male", "sure"),
+        ("Ноа", "Ноа", "male", "sure"),
     ]
     for first, vocative, gender, confidence in cases:
         expect(first, vocative, gender, confidence)
@@ -2587,17 +3009,17 @@ def check_names():
 
     male = render(resolve_first("Sergey", {}))
     female = render(resolve_first("Анастасія", {}))
-    if not male.startswith("Серьожо, з твоїм днем "):
+    if not male.startswith("Сергію, з твоїм днем "):
         print("FAIL чоловічий текст")
         fails += 1
-    if not female.startswith("Настю, з твоїм днем!"):
+    if not female.startswith("Анастасіє, з твоїм днем!"):
         print("FAIL жіночий текст")
         fails += 1
     anastasia = resolve_first("Анастасія", {})
     if "з твоїм днем!" in render(anastasia, "male").split("\n")[0]:
         print("FAIL без статі в профілі має йти чоловічий текст")
         fails += 1
-    if not render(anastasia, "female").startswith("Настю, з твоїм днем!"):
+    if not render(anastasia, "female").startswith("Анастасіє, з твоїм днем!"):
         print("FAIL жіноча стать з профілю")
         fails += 1
 
@@ -2683,10 +3105,10 @@ def check_names():
         loaded_templates = load_greetings(GREETINGS_FILE)
         rendered_m = render(resolve_first("Sergey", {}), "male", templates=loaded_templates)
         rendered_f = render(resolve_first("Анастасія", {}), "female", templates=loaded_templates)
-        if not rendered_m.startswith("Серьожо, з твоїм днем "):
+        if not rendered_m.startswith("Сергію, з твоїм днем "):
             print("FAIL load_greetings чоловічий рендер")
             fails += 1
-        if not rendered_f.startswith("Настю, з твоїм днем!"):
+        if not rendered_f.startswith("Анастасіє, з твоїм днем!"):
             print("FAIL load_greetings жіночий рендер")
             fails += 1
     except Exception as exc:
