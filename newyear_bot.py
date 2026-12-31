@@ -193,6 +193,12 @@ COURTESY_MAX_LEN = 60
 
 TODAY_DIVIDER_RE = re.compile(r"^(?:сьогодні|сегодня|today)\b", re.IGNORECASE)
 OUTGOING_PREFIX_RE = re.compile(r"^(?:ви|вы|you)\s*:", re.IGNORECASE)
+MESSENGER_SEARCH_RE = re.compile(r"messenger", re.IGNORECASE)
+FACEBOOK_GLOBAL_SEARCH_RE = re.compile(r"(?:пошук\s+у|поиск\s+в|search)\s+facebook", re.IGNORECASE)
+SEARCH_MESSAGES_ROW_RE = re.compile(
+    r"(?:шукати\s+повідомлення|пошук\s+повідомлень|поиск\s+сообщений|search\s+messages)",
+    re.IGNORECASE,
+)
 
 
 def fix_fb_text(s: Any) -> str:
@@ -1223,6 +1229,9 @@ def _extract_numeric_thread_id(thread_path: str) -> str | None:
 
 
 def _find_messenger_search_input(page: Any) -> Any | None:
+    """Шукає поле пошуку саме в сайдбарі Messenger (ігноруючи верхній пошук Facebook)."""
+    tier1: list[Any] = []
+    tier2: list[Any] = []
     for frame in fb.main_frames(page):
         for sel in (
             'input[type="search"]',
@@ -1234,7 +1243,7 @@ def _find_messenger_search_input(page: Any) -> Any | None:
                 count = loc.count()
             except Exception:
                 continue
-            for i in range(min(count, 12)):
+            for i in range(min(count, 16)):
                 el = loc.nth(i)
                 try:
                     if not el.is_visible():
@@ -1248,93 +1257,156 @@ def _find_messenger_search_input(page: Any) -> Any | None:
                             ],
                         )
                     )
-                    if fb.SEARCH_RE.search(label) or el.get_attribute("type") == "search":
-                        return el
+                    if FACEBOOK_GLOBAL_SEARCH_RE.search(label):
+                        continue
+                    box = el.bounding_box()
+                    if box is None or box["y"] < 55:
+                        continue
+                    if MESSENGER_SEARCH_RE.search(label):
+                        tier1.append(el)
+                    elif (el.get_attribute("type") == "search" or fb.SEARCH_RE.search(label)) and box["x"] < 460:
+                        tier2.append(el)
                 except Exception:
                     continue
+    if tier1:
+        return tier1[0]
+    if tier2:
+        return tier2[0]
     return None
 
 
 def _click_search_result(page: Any, display_name: str) -> bool:
-    candidates: list[tuple[Any, str]] = []
-    for frame in fb.main_frames(page):
-        for role in ("option", "row", "link"):
-            loc = frame.get_by_role(role)
-            try:
-                count = loc.count()
-            except Exception:
-                continue
-            for i in range(min(count, 20)):
-                el = loc.nth(i)
+    """Очікує результати пошуку Messenger до 3.5с і клікає лише контакт у сайдбарі."""
+    try:
+        vw = page.evaluate("() => window.innerWidth || 1280")
+    except Exception:
+        vw = 1280
+    max_x = max(460.0, float(vw) * 0.45)
+    deadline = time.time() + 3.5
+    selectors = (
+        'a[href*="/messages/"]',
+        '[role="option"]',
+        '[role="listbox"] [role="button"]',
+        '[role="row"]',
+        '[role="link"]',
+    )
+
+    while time.time() < deadline:
+        candidates: list[tuple[tuple[int, int, int, int], Any]] = []
+        for frame in fb.main_frames(page):
+            for sel in selectors:
+                loc = frame.locator(sel)
                 try:
-                    if not el.is_visible():
-                        continue
-                    txt = fb.squish(el.inner_text() or "")
-                    if not txt or len(txt) > 160:
-                        continue
-                    if fb.option_matches(txt, display_name):
-                        candidates.append((el, txt))
+                    count = loc.count()
                 except Exception:
                     continue
+                for i in range(min(count, 25)):
+                    el = loc.nth(i)
+                    try:
+                        if not el.is_visible():
+                            continue
+                        box = el.bounding_box()
+                        if box is None or box["y"] < 95 or box["x"] > max_x or box["height"] > 140:
+                            continue
+                        href = el.get_attribute("href") or ""
+                        if href and "/messages/" not in href:
+                            continue
+                        raw_txt = el.inner_text() or ""
+                        if not raw_txt or len(raw_txt) > 180:
+                            continue
+                        if SEARCH_MESSAGES_ROW_RE.search(raw_txt):
+                            continue
+                        lines = [line.strip() for line in raw_txt.splitlines() if line.strip()]
+                        if not lines:
+                            continue
+                        first_line = fb.squish(lines[0])
+                        full_txt = fb.squish(raw_txt)
+                        if not (
+                            fb.option_matches(first_line, display_name)
+                            or fb.option_matches(full_txt, display_name)
+                        ):
+                            continue
+                        score = (
+                            0 if first_line.lower() == display_name.lower() else 1,
+                            0 if "/messages/" in href else 1,
+                            0 if "," not in first_line else 1,
+                            len(first_line),
+                        )
+                        candidates.append((score, el))
+                    except Exception:
+                        continue
 
-    # Перевагу віддаємо точному або найкоротшому збігу (щоб не обрати груповий чат).
-    exact = [pair for pair in candidates if pair[1].lower() == display_name.lower()]
-    pool = exact if exact else sorted(candidates, key=lambda pair: len(pair[1]))
-    for el, _txt in pool:
-        try:
-            el.click()
-            return True
-        except Exception:
-            continue
+        if candidates:
+            candidates.sort(key=lambda pair: pair[0])
+            for _score, el in candidates:
+                try:
+                    el.click()
+                    return True
+                except Exception:
+                    continue
+        time.sleep(0.25)
     return False
 
 
-def _open_messenger_thread(page: Any, name: str, thread_path: str) -> tuple[Any | None, str | None]:
+def _open_messenger_thread(
+    page: Any,
+    name: str,
+    thread_path: str,
+    vocative: str = "",
+) -> tuple[Any | None, str | None]:
+    person_stub = fb.Person(
+        name=name,
+        first=vocative or (name.split()[0] if name.split() else name),
+        profile_url="",
+        key="",
+    )
+
     numeric_id = _extract_numeric_thread_id(thread_path)
     if numeric_id:
         fb.goto_page(page, f"https://www.facebook.com/messages/t/{numeric_id}", timeout=45000)
-        time.sleep(1.0)
+        time.sleep(0.8)
         if fb.account_restricted(page):
             return None, "ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу"
         fb.click_gate(page)
-        box = fb.wait_composer(page, timeout=22)
+        box = fb.wait_composer(page, timeout=15, person=person_stub)
         if box:
             return box, None
 
-    if "/messages" not in (page.url or ""):
-        fb.goto_page(page, "https://www.facebook.com/messages/", timeout=45000)
-        time.sleep(1.2)
-    else:
+    search_input = _find_messenger_search_input(page) if "/messages" in (page.url or "") else None
+    if "/messages" not in (page.url or "") or search_input is None:
         fb.goto_page(page, "https://www.facebook.com/messages/", timeout=45000)
         time.sleep(1.0)
+        if fb.account_restricted(page):
+            return None, "ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу"
+        search_input = _find_messenger_search_input(page)
 
-    if fb.account_restricted(page):
-        return None, "ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу"
-
-    search_input = _find_messenger_search_input(page)
     if search_input is None:
-        return None, "не знайшов поле пошуку в Messenger"
+        return None, f"не знайшов поле пошуку в Messenger (url={page.url}, title={page.title()})"
 
     search_input.click()
-    time.sleep(0.2)
+    time.sleep(0.15)
     page.keyboard.press("Meta+A")
     page.keyboard.press("Backspace")
-    page.keyboard.type(name, delay=random.randint(25, 55))
-    time.sleep(1.6)
+    time.sleep(0.15)
+    page.keyboard.type(name, delay=random.randint(20, 45))
 
     if not _click_search_result(page, name):
+        try:
+            page.keyboard.press("Escape")
+        except Exception:
+            pass
         return None, f"не знайшов контакт у пошуку Messenger: {name}"
 
-    time.sleep(0.9)
+    time.sleep(0.6)
     if fb.account_restricted(page):
         return None, "ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу"
 
     fb.click_gate(page)
-    box = fb.wait_composer(page, timeout=25)
+    box = fb.wait_composer(page, timeout=15, person=person_stub)
     if box is None:
         if fb.account_restricted(page):
             return None, "ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу"
-        return None, "поле вводу повідомлення не з'явилось"
+        return None, f"поле вводу повідомлення не з'явилось (url={page.url}, title={page.title()})"
     return box, None
 
 
@@ -1567,7 +1639,7 @@ def cmd_send(args: argparse.Namespace) -> int:
                 message = template.format(name=vocative)
                 print(f"\n[{idx}/{len(pending)}] {name} ({tone}, {gender}, «{vocative}»)")
 
-                box, reason = _open_messenger_thread(page, name, thread_path)
+                box, reason = _open_messenger_thread(page, name, thread_path, vocative=vocative)
                 if fb.account_restricted(page):
                     print("⛔ ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу. Зупиняюсь.")
                     break
@@ -1973,6 +2045,16 @@ def run_self_check() -> int:
         assert len(loaded_rows) == len(rows)
         assert loaded_rows[0]["name"] == friend_a
         assert "source" in loaded_rows[0]
+
+    # Перевірка фільтрів пошуку Messenger vs глобального пошуку Facebook
+    assert FACEBOOK_GLOBAL_SEARCH_RE.search("Пошук у Facebook")
+    assert FACEBOOK_GLOBAL_SEARCH_RE.search("Search Facebook")
+    assert not FACEBOOK_GLOBAL_SEARCH_RE.search("Пошук у Messenger")
+    assert not FACEBOOK_GLOBAL_SEARCH_RE.search("Search Messenger")
+    assert MESSENGER_SEARCH_RE.search("Пошук у Messenger")
+    assert MESSENGER_SEARCH_RE.search("Search Messenger")
+    assert SEARCH_MESSAGES_ROW_RE.search("Шукати повідомлення для Anastasiia")
+    assert SEARCH_MESSAGES_ROW_RE.search("Search messages for Anastasiia")
 
     print("ok")
     return 0
