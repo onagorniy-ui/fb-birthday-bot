@@ -81,6 +81,7 @@ SKIP_NON_THREAD_FILENAMES = {
     "information_about_your_devices.json",
     "your_messenger_app_install_information.json",
     "your_chat_settings_on_web.json",
+    "export_report.json",
 }
 
 BIRTHDAY_RE = re.compile(
@@ -431,7 +432,7 @@ def _normalize_message(raw_msg: Any) -> tuple[dict[str, Any] | None, bool]:
         "timestamp_ms": ts_ms,
         "content": content,
         "type": str(raw_msg.get("type") or ""),
-        "is_unsent": bool(raw_msg.get("is_unsent", False)),
+        "is_unsent": bool(raw_msg.get("is_unsent") or raw_msg.get("isUnsent", False)),
     }
     for key in MEDIA_ACTIVITY_KEYS:
         if raw_msg.get(key):
@@ -718,6 +719,22 @@ def _is_system_or_empty_noise(
     return False
 
 
+def _resolve_person_greeting(
+    full_name: str,
+    overrides: dict[str, Any],
+) -> fb.Greeting | None:
+    """Розв'язує ім'я людини (підтримує зворотний порядок LastName FirstName)."""
+    tokens = full_name.split()
+    if not tokens:
+        return None
+    g1 = fb.resolve_first(tokens[0], overrides)
+    if len(tokens) >= 2 and (g1 is None or g1.how not in ("словник", "перевизначення")):
+        g2 = fb.resolve_first(tokens[1], overrides)
+        if g2 is not None and g2.how in ("словник", "перевизначення"):
+            return g2
+    return g1
+
+
 def _has_substantive_non_bday_message(raw_msgs: list[dict[str, Any]]) -> bool:
     """Перевіряє, чи є в діалозі хоча б одне не-ДР повідомлення з текстом або медіа."""
     last_bday_ts_ms: int | None = None
@@ -778,7 +795,9 @@ def analyze_export(
     filtered_business = 0
 
     for thread in threads:
-        participants = thread.get("participants", [])
+        participants = list(thread.get("participants", []))
+        if thread.get("is_e2ee") and len(participants) == 1 and participants[0] != resolved_me:
+            participants = [resolved_me, participants[0]]
         if resolved_me not in participants:
             continue
         tpath = thread.get("thread_path", "")
@@ -814,7 +833,10 @@ def analyze_export(
                 bucket["has_1on1_std"] = True
             if max_ts >= bucket["max_ts"] and tpath:
                 bucket["max_ts"] = max_ts
-                bucket["thread_path"] = tpath
+                cur_has_num = bool(_extract_numeric_thread_id(bucket["thread_path"]))
+                new_has_num = bool(_extract_numeric_thread_id(tpath))
+                if not cur_has_num or new_has_num:
+                    bucket["thread_path"] = tpath
             continue
 
         # Активні малі групові чати (3..10 учасників)
@@ -831,7 +853,7 @@ def analyze_export(
                 ts_ms = int(msg["timestamp_ms"])
                 sender = fb.squish(fix_fb_text(msg.get("sender_name", "")))
                 text = fix_fb_text(msg.get("content") or "")
-                gkey = (ts_ms, sender, text)
+                gkey = (ts_ms // 1000, _norm_name(sender), text)
                 if gkey in seen_gkeys:
                     continue
                 seen_gkeys.add(gkey)
@@ -904,7 +926,7 @@ def analyze_export(
             sender = fb.squish(fix_fb_text(msg.get("sender_name", "")))
             text = fix_fb_text(msg.get("content") or "")
 
-            dedup_key = (ts_ms, sender, text)
+            dedup_key = (ts_ms // 1000, _norm_name(sender), text)
             if dedup_key in seen_keys:
                 continue
             seen_keys.add(dedup_key)
@@ -939,6 +961,19 @@ def analyze_export(
             if sender == resolved_me:
                 msgs_out += 1
                 out_dates.add(msg_date)
+                reactions = msg.get("reactions")
+                if isinstance(reactions, list) and reactions:
+                    other_reacted = False
+                    for rx in reactions:
+                        if not isinstance(rx, dict):
+                            continue
+                        actor = fb.squish(fix_fb_text(rx.get("actor") or ""))
+                        if actor and actor != resolved_me:
+                            other_reacted = True
+                            break
+                    if other_reacted:
+                        in_dates.add(msg_date)
+                        msgs_in += 1
             else:
                 msgs_in += 1
                 in_dates.add(msg_date)
@@ -993,8 +1028,7 @@ def analyze_export(
             src_parts.append("call")
         source = "+".join(src_parts) if src_parts else "1on1"
 
-        first_token = other_name.split()[0] if other_name.split() else ""
-        greeting = fb.resolve_first(first_token, overrides) if first_token else None
+        greeting = _resolve_person_greeting(other_name, overrides)
         vocative = greeting.vocative if greeting else ""
         gender = greeting.gender if greeting else ""
 
@@ -1742,11 +1776,48 @@ def run_self_check() -> int:
         }
     }
 
-    # Перевірка Alyona у словнику імен
+    # Перевірка Alyona, Natali, Nataly та зворотного порядку LastName FirstName
     alyona_g = fb.resolve_first("Alyona", {})
     assert alyona_g is not None and alyona_g.vocative == "Альоно" and alyona_g.gender == "female" and alyona_g.confidence == "sure", (
         f"Очікували Alyona -> Альоно (female, sure), отримали {alyona_g}"
     )
+    natali_g = _resolve_person_greeting("Natali Koscheyeva", {})
+    assert natali_g is not None and natali_g.vocative == "Наталі" and natali_g.gender == "female", f"Natali: {natali_g}"
+    nataly_g = _resolve_person_greeting("Nataly Zabarna", {})
+    assert nataly_g is not None and nataly_g.vocative == "Наталю" and nataly_g.gender == "female", f"Nataly: {nataly_g}"
+    rev_g = _resolve_person_greeting("Lytvynenko Dmytro", {})
+    assert rev_g is not None and rev_g.vocative == "Дмитре" and rev_g.gender == "male", f"Reversed: {rev_g}"
+
+    # 10. Реакції на вихідні не-ДР повідомлення, isUnsent та export_report.json
+    react_buddy = "Roman Khorolskyi"
+    react_payload = {
+        "threadName": "Roman Khorolskyi_382",
+        "participants": [me_cyr, react_buddy],
+        "messages": [
+            {
+                "senderName": me_cyr,
+                "timestamp": ts_days_ago(50, 10, 0),
+                "text": "Ромо, з твоїм днем!",
+                "reactions": [{"actor": react_buddy, "reaction": "❤"}],
+                "isUnsent": False,
+            },
+            {
+                "senderName": react_buddy,
+                "timestamp": ts_days_ago(30, 11, 0),
+                "text": "Це повідомлення видалено",
+                "isUnsent": True,
+            },
+        ] + [
+            {
+                "senderName": me_cyr,
+                "timestamp": ts_days_ago(d_ago, 14, 0),
+                "text": f"https://example.com/reel/{d_ago}",
+                "reactions": [{"actor": react_buddy, "reaction": "😆"}],
+                "isUnsent": False,
+            }
+            for d_ago in (5, 10, 15, 20, 25)
+        ],
+    }
 
     with tempfile.TemporaryDirectory() as tmpdir:
         zip_path = os.path.join(tmpdir, "fb_export.zip")
@@ -1827,6 +1898,14 @@ def run_self_check() -> int:
                 "messages/alyona_bereza.json",
                 json.dumps(e2ee_payload, ensure_ascii=False),
             )
+            zf2.writestr(
+                "messages/roman_khorolskyi.json",
+                json.dumps(react_payload, ensure_ascii=False),
+            )
+            zf2.writestr(
+                "messages/export_report.json",
+                json.dumps({"threads": {"exported": 2}, "messages": {"written": 10}}, ensure_ascii=False),
+            )
 
         stats: dict[str, int] = {}
         detected_me, rows = analyze_export(
@@ -1879,6 +1958,11 @@ def run_self_check() -> int:
 
         row_call = by_name[caller_name]
         assert row_call["tier"] == "B" and row_call["source"] == "call" and row_call["send"] == 1, f"Call row: {row_call}"
+
+        row_react = by_name[react_buddy]
+        assert row_react["tier"] == "A" and row_react["two_way_days"] == 5 and row_react["msgs_in"] == 5 and row_react["send"] == 1, (
+            f"Reaction buddy mismatch (bday reaction/isUnsent leaked or reactions missed): {row_react}"
+        )
 
         write_targets_csv(csv_path, rows)
         with open(csv_path, "rb") as bf:
