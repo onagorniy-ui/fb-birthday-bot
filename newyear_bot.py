@@ -1176,28 +1176,72 @@ def _target_key(row: dict[str, str]) -> str:
     return tpath or f"name:{name}"
 
 
+def _write_sent_state(path: str, state: dict[str, Any]) -> None:
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, path)
+
+
+def _row_matches_state_item(item: dict[str, Any], row: dict[str, str]) -> bool:
+    tpath = (row.get("thread_path") or "").strip()
+    name = (row.get("name") or "").strip()
+    if tpath and item.get("thread_path") == tpath:
+        return True
+    if name and item.get("name") == name:
+        return True
+    return False
+
+
 def load_sent_state(path: str = DEFAULT_SENT_FILE) -> dict[str, Any]:
     if not os.path.exists(path):
-        return {"sent": []}
+        return {"sent": [], "skipped": []}
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
         if isinstance(data, dict) and isinstance(data.get("sent"), list):
+            skipped = data.get("skipped")
+            if not isinstance(skipped, list):
+                data["skipped"] = []
             return data
     except (OSError, json.JSONDecodeError):
         pass
-    return {"sent": []}
+    return {"sent": [], "skipped": []}
 
 
 def is_already_sent(state: dict[str, Any], row: dict[str, str]) -> bool:
-    tpath = (row.get("thread_path") or "").strip()
-    name = (row.get("name") or "").strip()
     for item in state.get("sent", []):
-        if tpath and item.get("thread_path") == tpath:
-            return True
-        if name and item.get("name") == name:
+        if _row_matches_state_item(item, row):
             return True
     return False
+
+
+def is_already_skipped(state: dict[str, Any], row: dict[str, str]) -> bool:
+    for item in state.get("skipped", []):
+        if _row_matches_state_item(item, row):
+            return True
+    return False
+
+
+def save_skipped_record(path: str, state: dict[str, Any], row: dict[str, str], reason: str) -> None:
+    skipped_list = state.setdefault("skipped", [])
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    for item in skipped_list:
+        if _row_matches_state_item(item, row):
+            item["skipped_at"] = now_iso
+            item["reason"] = reason
+            _write_sent_state(path, state)
+            return
+    skipped_list.append(
+        {
+            "key": _target_key(row),
+            "name": (row.get("name") or "").strip(),
+            "thread_path": (row.get("thread_path") or "").strip(),
+            "skipped_at": now_iso,
+            "reason": reason,
+        }
+    )
+    _write_sent_state(path, state)
 
 
 def save_sent_record(path: str, state: dict[str, Any], row: dict[str, str], message: str) -> None:
@@ -1210,10 +1254,11 @@ def save_sent_record(path: str, state: dict[str, Any], row: dict[str, str], mess
             "preview": fb.outgoing_marker(message),
         }
     )
-    tmp_path = f"{path}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        json.dump(state, fh, ensure_ascii=False, indent=2)
-    os.replace(tmp_path, path)
+    if isinstance(state.get("skipped"), list):
+        state["skipped"] = [
+            item for item in state["skipped"] if not _row_matches_state_item(item, row)
+        ]
+    _write_sent_state(path, state)
 
 
 def _extract_numeric_thread_id(thread_path: str) -> str | None:
@@ -1559,12 +1604,33 @@ def cmd_send(args: argparse.Namespace) -> int:
         valid_rows.append(row)
 
     sent_state = load_sent_state(DEFAULT_SENT_FILE)
-    pending = [r for r in valid_rows if not is_already_sent(sent_state, r)]
+    retry_skipped = bool(getattr(args, "retry_skipped", False))
+    already_sent_n = sum(1 for r in valid_rows if is_already_sent(sent_state, r))
+    already_skipped_n = sum(
+        1
+        for r in valid_rows
+        if not is_already_sent(sent_state, r) and is_already_skipped(sent_state, r)
+    )
+    pending = [
+        r
+        for r in valid_rows
+        if not is_already_sent(sent_state, r)
+        and (retry_skipped or not is_already_skipped(sent_state, r))
+    ]
     if args.limit > 0:
         pending = pending[: args.limit]
 
     if not pending:
-        print("Усі валідні цілі зі списку вже отримали привітання (newyear_sent.json).")
+        print(
+            f"Усі доступні цілі з send=1 вже оброблені "
+            f"(всього send=1: {len(valid_rows)}, відправлено: {already_sent_n}, "
+            f"пропущено/недоступні: {already_skipped_n})."
+        )
+        if already_skipped_n > 0:
+            print(
+                "Щоб повторити пропущених — додай --retry-skipped; "
+                "щоб вітати далі — простав send=1 наступним контактам у newyear_targets.csv."
+            )
         return 0
 
     try:
@@ -1579,7 +1645,11 @@ def cmd_send(args: argparse.Namespace) -> int:
     fb.cleanup_chrome_locks()
     os.makedirs(fb.PROFILE_DIR, exist_ok=True)
 
-    print(f"Готую розсилку для {len(pending)} контактів (dry_run={args.dry_run}).")
+    print(
+        f"Готую розсилку для {len(pending)} контактів "
+        f"(dry_run={args.dry_run}; всього send=1: {len(valid_rows)}, "
+        f"відправлено: {already_sent_n}, пропущено раніше: {already_skipped_n})."
+    )
 
     with sync_playwright() as p:
         context = p.chromium.launch_persistent_context(
@@ -1634,7 +1704,19 @@ def cmd_send(args: argparse.Namespace) -> int:
                             print("⛔ ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу. Зупиняюсь.")
                             break
                         if parsed is None:
-                            print(f"  ПРОПУСК: не знайшов профіль у пошуку Facebook: {name}")
+                            if not args.dry_run:
+                                save_skipped_record(
+                                    DEFAULT_SENT_FILE,
+                                    sent_state,
+                                    row,
+                                    "не знайшов профіль у пошуку Facebook",
+                                )
+                                print(
+                                    f"  ПРОПУСК (збережено в skipped): "
+                                    f"не знайшов профіль у пошуку Facebook: {name}"
+                                )
+                            else:
+                                print(f"  ПРОПУСК: не знайшов профіль у пошуку Facebook: {name}")
                             continue
                         profiles_cache[name] = parsed[0]
                         save_profiles_cache(DEFAULT_PROFILES_FILE, profiles_cache)
@@ -1660,11 +1742,25 @@ def cmd_send(args: argparse.Namespace) -> int:
                         print("⛔ ОБМЕЖЕННЯ FACEBOOK: потрібно підтвердити особу. Зупиняюсь.")
                         break
                     if reason or box is None:
-                        print(f"  ПРОПУСК: {reason or 'поле вводу не з\'явилось'}")
+                        skip_reason = reason or "поле вводу не з'явилось"
+                        if not args.dry_run:
+                            save_skipped_record(DEFAULT_SENT_FILE, sent_state, row, skip_reason)
+                            print(f"  ПРОПУСК (збережено в skipped): {skip_reason}")
+                        else:
+                            print(f"  ПРОПУСК: {skip_reason}")
                         continue
 
                     if _has_incoming_message_today(page, name, box=box):
-                        print("  ПРОПУСК: контакт вже написав сьогодні")
+                        if not args.dry_run:
+                            save_skipped_record(
+                                DEFAULT_SENT_FILE,
+                                sent_state,
+                                row,
+                                "контакт вже написав сьогодні",
+                            )
+                            print("  ПРОПУСК (збережено в skipped): контакт вже написав сьогодні")
+                        else:
+                            print("  ПРОПУСК: контакт вже написав сьогодні")
                         continue
 
                     print(f"  Текст: {message}")
@@ -2058,6 +2154,28 @@ def run_self_check() -> int:
         loaded_cache = load_profiles_cache(cache_path)
         assert loaded_cache == {"Anastasiia Patalakha": "https://www.facebook.com/anastasiia.real"}
 
+        sent_path = os.path.join(cache_dir, "sent.json")
+        with open(sent_path, "w", encoding="utf-8") as sf:
+            json.dump({"sent": []}, sf)
+        st = load_sent_state(sent_path)
+        assert st == {"sent": [], "skipped": []}, f"Старий формат має додавати skipped: {st}"
+
+        test_row = {"name": "Test User", "thread_path": "inbox/test_1"}
+        save_skipped_record(sent_path, st, test_row, "чат недоступний")
+        st2 = load_sent_state(sent_path)
+        assert is_already_skipped(st2, test_row), "skipped контакт не знайдено"
+        assert len(st2["skipped"]) == 1 and st2["skipped"][0]["reason"] == "чат недоступний"
+
+        save_skipped_record(sent_path, st2, test_row, "поле вводу не з'явилось")
+        st3 = load_sent_state(sent_path)
+        assert len(st3["skipped"]) == 1 and st3["skipped"][0]["reason"] == "поле вводу не з'явилось"
+
+        save_sent_record(sent_path, st3, test_row, "Привіт, Тесте!")
+        st4 = load_sent_state(sent_path)
+        assert is_already_sent(st4, test_row), "sent контакт не знайдено"
+        assert not is_already_skipped(st4, test_row), "sent контакт має зникати зі skipped"
+        assert len(st4["skipped"]) == 0 and len(st4["sent"]) == 1
+
     print("ok")
     return 0
 
@@ -2095,6 +2213,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("--dry-run", action="store_true", help="Відкрити чати і перевірити план без відправки")
     p_send.add_argument("--min-delay", type=float, default=8.0, help="Мін. пауза між відправками в сек (типово 8)")
     p_send.add_argument("--max-delay", type=float, default=12.0, help="Макс. пауза між відправками в сек (типово 12)")
+    p_send.add_argument(
+        "--retry-skipped",
+        action="store_true",
+        help="Повторно спробувати раніше пропущені/недоступні контакти зі skipped",
+    )
 
     return parser
 
