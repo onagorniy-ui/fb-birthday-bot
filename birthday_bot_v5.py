@@ -1598,27 +1598,110 @@ def looks_like_mutual(item):
     return False
 
 
-EXTRACT_JS = """
-() => {
-  const root = document.querySelector('[data-pagelet="CometBirthdaysToday"]');
+_FIND_TODAY_BIRTHDAYS_JS = """
+function findTodayBirthdaysRoot() {
+  const direct = document.querySelector('[data-pagelet="CometBirthdaysToday"]');
+  if (direct) return direct;
+  const scope = document.querySelector('[role="main"]') || document.body;
+  if (!scope) return null;
+  const headingRe = /^(сьогоднішні дні народження|сегодняшние дни рождения|today['’]?s birthdays)$/i;
+  const otherRe = /недавні дні народження|недавние дни рождения|recent birthdays|найближчі дні народження|предстоящие дни рождения|upcoming birthdays/i;
+  for (const el of scope.querySelectorAll("h1, h2, h3, h4, span")) {
+    const txt = (el.innerText || "").replace(/\\s+/g, " ").trim();
+    if (!txt || !headingRe.test(txt)) continue;
+    let cur = el.parentElement;
+    let best = null;
+    for (let depth = 0; depth < 8 && cur && cur !== scope && cur !== document.body; depth++) {
+      const curText = (cur.innerText || "").replace(/\\s+/g, " ").trim();
+      if (otherRe.test(curText)) break;
+      if (cur.querySelectorAll("a[href]").length > 0) best = cur;
+      cur = cur.parentElement;
+    }
+    if (best) return best;
+  }
+  return null;
+}
+"""
+
+BIRTHDAYS_STATE_JS = f"""
+() => {{
+  {_FIND_TODAY_BIRTHDAYS_JS}
+  const hasToday = Boolean(findTodayBirthdaysRoot());
+  const url = window.location.href || "";
+  const bodyText = (document.body && document.body.innerText) || "";
+  const otherSectionRe = /недавні дні народження|недавние дни рождения|recent birthdays|найближчі дні народження|предстоящие дни рождения|upcoming birthdays|сьогодні немає днів народження|сегодня нет дней рождения|no birthdays today/i;
+  const otherPagelet = Array.from(document.querySelectorAll('[data-pagelet*="Birthdays"]')).some(
+    (el) => el.getAttribute("data-pagelet") !== "CometBirthdaysToday"
+  );
+  const hasOtherBirthdays = url.includes("/events/birthdays") && (otherPagelet || otherSectionRe.test(bodyText));
+  const pagelets = Array.from(document.querySelectorAll("[data-pagelet]"))
+    .map((el) => el.getAttribute("data-pagelet"))
+    .filter(Boolean)
+    .slice(0, 15);
+  return {{ hasToday, hasOtherBirthdays, pagelets }};
+}}
+"""
+
+EXTRACT_JS = f"""
+() => {{
+  {_FIND_TODAY_BIRTHDAYS_JS}
+  const root = findTodayBirthdaysRoot();
   if (!root) return [];
   const out = [];
-  for (const a of root.querySelectorAll("a[href]")) {
+  for (const a of root.querySelectorAll("a[href]")) {{
     const href = a.href || a.getAttribute("href") || "";
     let text = (a.innerText || "").replace(/\\s+/g, " ").trim();
     if (!text) text = (a.getAttribute("aria-label") || "").replace(/\\s+/g, " ").trim();
     const parent = a.parentElement;
     const parentText = parent ? (parent.innerText || "").replace(/\\s+/g, " ").trim() : "";
     const siblingLinks = parent ? parent.querySelectorAll("a[href]").length : 1;
-    out.push({ href, text, parentText, siblingLinks });
-  }
+    out.push({{ href, text, parentText, siblingLinks }});
+  }}
   return out;
-}
+}}
 """
 
 
 def collect_people(page):
-    page.wait_for_selector('[data-pagelet="CometBirthdaysToday"]', timeout=30000)
+    deadline = time.time() + 25.0
+    other_since = None
+    last_state = {"hasToday": False, "hasOtherBirthdays": False, "pagelets": []}
+    while time.time() < deadline:
+        try:
+            last_state = page.evaluate(BIRTHDAYS_STATE_JS)
+        except Exception:
+            time.sleep(0.5)
+            continue
+        if last_state.get("hasToday"):
+            break
+        if last_state.get("hasOtherBirthdays"):
+            if other_since is None:
+                other_since = time.time()
+            elif time.time() - other_since >= 3.0:
+                print("Сьогодні іменинників немає.")
+                return []
+        else:
+            other_since = None
+        time.sleep(0.5)
+
+    if not last_state.get("hasToday"):
+        os.makedirs(FAIL_DIR, exist_ok=True)
+        debug_shot = os.path.join(FAIL_DIR, "birthdays_debug.png")
+        try:
+            page.screenshot(path=debug_shot)
+        except Exception:
+            debug_shot = "(не вдалося зберегти скрін)"
+        try:
+            title = page.title()
+        except Exception:
+            title = ""
+        pagelets = last_state.get("pagelets") or []
+        print(f"  Діагностика: URL={page.url}")
+        print(f"  Title={title}")
+        print(f"  data-pagelet={pagelets}")
+        print(f"  Скрін: {debug_shot}")
+        raise RuntimeError(f"не бачу блок іменинників (URL={page.url}, скрін: {debug_shot})")
+
     found = {}
     stagnant = 0
     for _ in range(8):
