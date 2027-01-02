@@ -1474,6 +1474,15 @@ def apply_gender_from_page(page, person):
         person.fb_gender, person.fb_gender_note = fallback_gender(person)
 
 
+BIRTHDAYS_URL = "https://www.facebook.com/events/birthdays/"
+PAGE_UNAVAILABLE_RE = re.compile(
+    r"ця сторінка недоступна|эта страница недоступна|this page isn.?t available|content isn.?t available",
+    re.I,
+)
+BIRTHDAYS_LINK_RE = re.compile(
+    r"дні народження|дни рождения|birthdays",
+    re.I,
+)
 LOGIN_URL_RE = re.compile(
     r"login|checkpoint|two_step_verification|two_factor|auth_platform|recover",
     re.I,
@@ -2836,6 +2845,55 @@ def ensure_logged_in(page, dry_run=False):
     return True
 
 
+def _click_birthdays_link_from_home(page):
+    try:
+        links = page.main_frame.locator('a[href*="/events/birthdays"]')
+        count = links.count()
+        for i in range(min(count, 6)):
+            el = links.nth(i)
+            if el.is_visible():
+                el.click(timeout=4000)
+                return True
+    except Exception:
+        pass
+    try:
+        links = page.main_frame.get_by_role("link", name=BIRTHDAYS_LINK_RE)
+        count = links.count()
+        for i in range(min(count, 6)):
+            el = links.nth(i)
+            if el.is_visible():
+                el.click(timeout=4000)
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def open_birthdays_page(page, dry_run=False):
+    goto_page(page, BIRTHDAYS_URL, timeout=45000)
+    time.sleep(1.5)
+    if needs_login(page):
+        if not ensure_logged_in(page, dry_run):
+            return False
+        close_extra_pages(page)
+        goto_page(page, BIRTHDAYS_URL, timeout=45000)
+        time.sleep(1.5)
+    url = page.url or ""
+    if "/events/discovery" in url or PAGE_UNAVAILABLE_RE.search(frames_body_text(page)):
+        print("  пряме посилання на дні народження недоступне, шукаю через головну сторінку...")
+        goto_page(page, "https://www.facebook.com/", timeout=45000)
+        time.sleep(2.0)
+        if _click_birthdays_link_from_home(page):
+            time.sleep(2.0)
+        if needs_login(page):
+            if not ensure_logged_in(page, dry_run):
+                return False
+            close_extra_pages(page)
+            if _click_birthdays_link_from_home(page):
+                time.sleep(2.0)
+    return True
+
+
 def main(dry_run=False):
     try:
         from playwright.sync_api import sync_playwright
@@ -2847,17 +2905,13 @@ def main(dry_run=False):
     cleanup_chrome_locks()
     os.makedirs(PROFILE_DIR, exist_ok=True)
     overrides = load_overrides()
-    today_str = date.today().strftime("%Y%%2F%m%%2F%d")
-    birthday_url = (
-        "https://www.facebook.com/events/birthdays/"
-        f"?extra_data[start_date]={today_str}&extra_data[notif_type]=birthday_reminder&ref=notif"
-    )
 
     with sync_playwright() as p:
         context = p.chromium.launch_persistent_context(
             user_data_dir=PROFILE_DIR,
             channel="chrome",
             headless=False,
+            chromium_sandbox=True,
             args=[
                 "--disable-blink-features=AutomationControlled",
                 "--no-first-run",
@@ -2880,13 +2934,8 @@ def main(dry_run=False):
             if dry_run:
                 print("Перевірка: повідомлення не відправляються.")
 
-            goto_page(page, birthday_url, timeout=45000)
-            time.sleep(1.5)
-            if needs_login(page):
-                if not ensure_logged_in(page, dry_run):
-                    return
-                close_extra_pages(page)
-                goto_page(page, birthday_url, timeout=45000)
+            if not open_birthdays_page(page, dry_run):
+                return
             try:
                 people = collect_people(page)
             except Exception as exc:
@@ -2894,7 +2943,8 @@ def main(dry_run=False):
                     if not ensure_logged_in(page, dry_run):
                         return
                     close_extra_pages(page)
-                    goto_page(page, birthday_url, timeout=45000)
+                    if not open_birthdays_page(page, dry_run):
+                        return
                     try:
                         people = collect_people(page)
                     except Exception as exc2:
@@ -3296,6 +3346,13 @@ def check_names():
             fails += 1
     if LOGIN_URL_RE.search("https://www.facebook.com/events/birthdays/"):
         print("FAIL LOGIN_URL_RE спрацював на сторінці іменинників")
+        fails += 1
+    for unavail_txt in ("Ця сторінка недоступна", "This page isn't available"):
+        if not PAGE_UNAVAILABLE_RE.search(unavail_txt):
+            print(f"FAIL PAGE_UNAVAILABLE_RE не впізнав {unavail_txt}")
+            fails += 1
+    if PAGE_UNAVAILABLE_RE.search("Сьогоднішні дні народження"):
+        print("FAIL PAGE_UNAVAILABLE_RE спрацював на нормальному заголовку")
         fails += 1
 
     if fails:
