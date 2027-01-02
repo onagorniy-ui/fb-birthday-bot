@@ -1474,11 +1474,17 @@ def apply_gender_from_page(page, person):
         person.fb_gender, person.fb_gender_note = fallback_gender(person)
 
 
+LOGIN_URL_RE = re.compile(
+    r"login|checkpoint|two_step_verification|two_factor|auth_platform|recover",
+    re.I,
+)
+
+
 def needs_login(page):
-    if re.search(r"login|checkpoint", page.url):
+    if LOGIN_URL_RE.search(page.url or ""):
         return True
     try:
-        if page.locator('input[name="email"]').count() > 0:
+        if page.locator('input[name="email"], input[name="pass"], input[name="approvals_code"]').count() > 0:
             return True
     except Exception:
         return False
@@ -2736,6 +2742,17 @@ def show_plan(sendable, skipped):
     print()
 
 
+def ensure_logged_in(page, dry_run=False):
+    while needs_login(page):
+        if dry_run or not (sys.stdin and sys.stdin.isatty()):
+            print("Потрібен вхід у Facebook (або 2FA). Запусти скрипт без --dry-run і залогінься один раз.")
+            return False
+        print("Потрібен вхід у Facebook / підтвердження (2FA) у вікні Chrome.")
+        input("Заверши вхід і 2FA у браузері (не поспішай), потім натисни Enter ")
+        time.sleep(1.5)
+    return True
+
+
 def main(dry_run=False):
     try:
         from playwright.sync_api import sync_playwright
@@ -2772,11 +2789,8 @@ def main(dry_run=False):
             goto_page(page, "https://www.facebook.com", timeout=45000)
             time.sleep(1.5)
             if needs_login(page):
-                if dry_run or not sys.stdin.isatty():
-                    print("Потрібен вхід у Facebook. Запусти скрипт і залогінься один раз.")
+                if not ensure_logged_in(page, dry_run):
                     return
-                print("Потрібен вхід у Facebook у вікні Chrome.")
-                input("Залогінься і натисни Enter ")
             else:
                 print("Сесія Facebook вже є, продовжую.")
             close_extra_pages(page)
@@ -2784,11 +2798,28 @@ def main(dry_run=False):
                 print("Перевірка: повідомлення не відправляються.")
 
             goto_page(page, birthday_url, timeout=45000)
+            time.sleep(1.5)
+            if needs_login(page):
+                if not ensure_logged_in(page, dry_run):
+                    return
+                close_extra_pages(page)
+                goto_page(page, birthday_url, timeout=45000)
             try:
                 people = collect_people(page)
             except Exception as exc:
-                print("Не бачу список іменинників на сьогодні:", exc)
-                return
+                if needs_login(page):
+                    if not ensure_logged_in(page, dry_run):
+                        return
+                    close_extra_pages(page)
+                    goto_page(page, birthday_url, timeout=45000)
+                    try:
+                        people = collect_people(page)
+                    except Exception as exc2:
+                        print("Не бачу список іменинників на сьогодні:", exc2)
+                        return
+                else:
+                    print("Не бачу список іменинників на сьогодні:", exc)
+                    return
             state = load_sent()
             pending = []
             skipped = []
@@ -3171,6 +3202,17 @@ def check_names():
             fails += 1
     if CLOSE_CHAT_RE.search("Закрити"):
         print("FAIL CLOSE_CHAT_RE спрацював на загальному «Закрити»")
+        fails += 1
+    for login_url in (
+        "https://www.facebook.com/login/?next=%2Fevents%2F",
+        "https://www.facebook.com/two_step_verification/two_factor/?encrypted_context=ABC",
+        "https://www.facebook.com/checkpoint/",
+    ):
+        if not LOGIN_URL_RE.search(login_url):
+            print(f"FAIL LOGIN_URL_RE не впізнав {login_url}")
+            fails += 1
+    if LOGIN_URL_RE.search("https://www.facebook.com/events/birthdays/"):
+        print("FAIL LOGIN_URL_RE спрацював на сторінці іменинників")
         fails += 1
 
     if fails:
