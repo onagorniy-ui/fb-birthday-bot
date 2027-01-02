@@ -1618,11 +1618,26 @@ def apply_gender_from_page(page, person):
         person.fb_gender, person.fb_gender_note = fallback_gender(person)
 
 
+BIRTHDAYS_URL = "https://www.facebook.com/events/birthdays/"
+PAGE_UNAVAILABLE_RE = re.compile(
+    r"ця сторінка недоступна|эта страница недоступна|this page isn.?t available|content isn.?t available",
+    re.I,
+)
+BIRTHDAYS_LINK_RE = re.compile(
+    r"дні народження|дни рождения|birthdays",
+    re.I,
+)
+LOGIN_URL_RE = re.compile(
+    r"login|checkpoint|two_step_verification|two_factor|auth_platform|recover",
+    re.I,
+)
+
+
 def needs_login(page):
-    if re.search(r"login|checkpoint", page.url):
+    if LOGIN_URL_RE.search(page.url or ""):
         return True
     try:
-        if page.locator('input[name="email"]').count() > 0:
+        if page.locator('input[name="email"], input[name="pass"], input[name="approvals_code"]').count() > 0:
             return True
     except Exception:
         return False
@@ -1770,27 +1785,110 @@ def looks_like_mutual(item):
     return False
 
 
-EXTRACT_JS = """
-() => {
-  const root = document.querySelector('[data-pagelet="CometBirthdaysToday"]');
+_FIND_TODAY_BIRTHDAYS_JS = """
+function findTodayBirthdaysRoot() {
+  const direct = document.querySelector('[data-pagelet="CometBirthdaysToday"]');
+  if (direct) return direct;
+  const scope = document.querySelector('[role="main"]') || document.body;
+  if (!scope) return null;
+  const headingRe = /^(сьогоднішні дні народження|сегодняшние дни рождения|today['’]?s birthdays)$/i;
+  const otherRe = /недавні дні народження|недавние дни рождения|recent birthdays|найближчі дні народження|предстоящие дни рождения|upcoming birthdays/i;
+  for (const el of scope.querySelectorAll("h1, h2, h3, h4, span")) {
+    const txt = (el.innerText || "").replace(/\\s+/g, " ").trim();
+    if (!txt || !headingRe.test(txt)) continue;
+    let cur = el.parentElement;
+    let best = null;
+    for (let depth = 0; depth < 8 && cur && cur !== scope && cur !== document.body; depth++) {
+      const curText = (cur.innerText || "").replace(/\\s+/g, " ").trim();
+      if (otherRe.test(curText)) break;
+      if (cur.querySelectorAll("a[href]").length > 0) best = cur;
+      cur = cur.parentElement;
+    }
+    if (best) return best;
+  }
+  return null;
+}
+"""
+
+BIRTHDAYS_STATE_JS = f"""
+() => {{
+  {_FIND_TODAY_BIRTHDAYS_JS}
+  const hasToday = Boolean(findTodayBirthdaysRoot());
+  const url = window.location.href || "";
+  const bodyText = (document.body && document.body.innerText) || "";
+  const otherSectionRe = /недавні дні народження|недавние дни рождения|recent birthdays|найближчі дні народження|предстоящие дни рождения|upcoming birthdays|сьогодні немає днів народження|сегодня нет дней рождения|no birthdays today/i;
+  const otherPagelet = Array.from(document.querySelectorAll('[data-pagelet*="Birthdays"]')).some(
+    (el) => el.getAttribute("data-pagelet") !== "CometBirthdaysToday"
+  );
+  const hasOtherBirthdays = url.includes("/events/birthdays") && (otherPagelet || otherSectionRe.test(bodyText));
+  const pagelets = Array.from(document.querySelectorAll("[data-pagelet]"))
+    .map((el) => el.getAttribute("data-pagelet"))
+    .filter(Boolean)
+    .slice(0, 15);
+  return {{ hasToday, hasOtherBirthdays, pagelets }};
+}}
+"""
+
+EXTRACT_JS = f"""
+() => {{
+  {_FIND_TODAY_BIRTHDAYS_JS}
+  const root = findTodayBirthdaysRoot();
   if (!root) return [];
   const out = [];
-  for (const a of root.querySelectorAll("a[href]")) {
+  for (const a of root.querySelectorAll("a[href]")) {{
     const href = a.href || a.getAttribute("href") || "";
     let text = (a.innerText || "").replace(/\\s+/g, " ").trim();
     if (!text) text = (a.getAttribute("aria-label") || "").replace(/\\s+/g, " ").trim();
     const parent = a.parentElement;
     const parentText = parent ? (parent.innerText || "").replace(/\\s+/g, " ").trim() : "";
     const siblingLinks = parent ? parent.querySelectorAll("a[href]").length : 1;
-    out.push({ href, text, parentText, siblingLinks });
-  }
+    out.push({{ href, text, parentText, siblingLinks }});
+  }}
   return out;
-}
+}}
 """
 
 
 def collect_people(page):
-    page.wait_for_selector('[data-pagelet="CometBirthdaysToday"]', timeout=30000)
+    deadline = time.time() + 25.0
+    other_since = None
+    last_state = {"hasToday": False, "hasOtherBirthdays": False, "pagelets": []}
+    while time.time() < deadline:
+        try:
+            last_state = page.evaluate(BIRTHDAYS_STATE_JS)
+        except Exception:
+            time.sleep(0.5)
+            continue
+        if last_state.get("hasToday"):
+            break
+        if last_state.get("hasOtherBirthdays"):
+            if other_since is None:
+                other_since = time.time()
+            elif time.time() - other_since >= 3.0:
+                print("Сьогодні іменинників немає.")
+                return []
+        else:
+            other_since = None
+        time.sleep(0.5)
+
+    if not last_state.get("hasToday"):
+        os.makedirs(FAIL_DIR, exist_ok=True)
+        debug_shot = os.path.join(FAIL_DIR, "birthdays_debug.png")
+        try:
+            page.screenshot(path=debug_shot)
+        except Exception:
+            debug_shot = "(не вдалося зберегти скрін)"
+        try:
+            title = page.title()
+        except Exception:
+            title = ""
+        pagelets = last_state.get("pagelets") or []
+        print(f"  Діагностика: URL={page.url}")
+        print(f"  Title={title}")
+        print(f"  data-pagelet={pagelets}")
+        print(f"  Скрін: {debug_shot}")
+        raise RuntimeError(f"не бачу блок іменинників (URL={page.url}, скрін: {debug_shot})")
+
     found = {}
     stagnant = 0
     for _ in range(8):
@@ -3033,6 +3131,66 @@ def show_plan(sendable, skipped):
     print()
 
 
+def ensure_logged_in(page, dry_run=False):
+    while needs_login(page):
+        if dry_run or not (sys.stdin and sys.stdin.isatty()):
+            print("Потрібен вхід у Facebook (або 2FA). Запусти скрипт без --dry-run і залогінься один раз.")
+            return False
+        print("Потрібен вхід у Facebook / підтвердження (2FA) у вікні браузера.")
+        input("Заверши вхід і 2FA у браузері (не поспішай), потім натисни Enter ")
+        time.sleep(1.5)
+    return True
+
+
+def _click_birthdays_link_from_home(page):
+    try:
+        links = page.main_frame.locator('a[href*="/events/birthdays"]')
+        count = links.count()
+        for i in range(min(count, 6)):
+            el = links.nth(i)
+            if el.is_visible():
+                el.click(timeout=4000)
+                return True
+    except Exception:
+        pass
+    try:
+        links = page.main_frame.get_by_role("link", name=BIRTHDAYS_LINK_RE)
+        count = links.count()
+        for i in range(min(count, 6)):
+            el = links.nth(i)
+            if el.is_visible():
+                el.click(timeout=4000)
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def open_birthdays_page(page, dry_run=False):
+    goto_page(page, BIRTHDAYS_URL, timeout=45000)
+    time.sleep(1.5)
+    if needs_login(page):
+        if not ensure_logged_in(page, dry_run):
+            return False
+        close_extra_pages(page)
+        goto_page(page, BIRTHDAYS_URL, timeout=45000)
+        time.sleep(1.5)
+    url = page.url or ""
+    if "/events/discovery" in url or PAGE_UNAVAILABLE_RE.search(frames_body_text(page)):
+        print("  пряме посилання на дні народження недоступне, шукаю через головну сторінку...")
+        goto_page(page, "https://www.facebook.com/", timeout=45000)
+        time.sleep(2.0)
+        if _click_birthdays_link_from_home(page):
+            time.sleep(2.0)
+        if needs_login(page):
+            if not ensure_logged_in(page, dry_run):
+                return False
+            close_extra_pages(page)
+            if _click_birthdays_link_from_home(page):
+                time.sleep(2.0)
+    return True
+
+
 def run_birthday_job(
     dry_run: bool = False,
     on_progress: Callable[[str], None] | None = None,
@@ -3068,11 +3226,6 @@ def run_birthday_job(
 
     cleanup_chrome_locks()
     overrides = load_overrides()
-    today_str = date.today().strftime("%Y%%2F%m%%2F%d")
-    birthday_url = (
-        "https://www.facebook.com/events/birthdays/"
-        f"?extra_data[start_date]={today_str}&extra_data[notif_type]=birthday_reminder&ref=notif"
-    )
 
     pin_asked = False
 
@@ -3091,8 +3244,8 @@ def run_birthday_job(
         try:
             page = get_single_page(context)
             page.set_default_timeout(20000)
-            goto_page(page, birthday_url, timeout=45000)
-            time.sleep(1.0)
+            goto_page(page, BIRTHDAYS_URL, timeout=45000)
+            time.sleep(1.5)
             if needs_login(page):
                 os.makedirs(FAIL_DIR, exist_ok=True)
                 login_shot = os.path.join(FAIL_DIR, "login_required.png")
@@ -3107,6 +3260,27 @@ def run_birthday_job(
                     error="Сесія Facebook не активна. Виконайте вхід через start_vnc_login.sh.",
                     duration_sec=int(time.time() - started),
                 )
+
+            if "/events/discovery" in (page.url or "") or PAGE_UNAVAILABLE_RE.search(frames_body_text(page)):
+                print("  пряме посилання на дні народження недоступне, шукаю через головну сторінку...")
+                goto_page(page, "https://www.facebook.com/", timeout=45000)
+                time.sleep(2.0)
+                if _click_birthdays_link_from_home(page):
+                    time.sleep(2.0)
+                if needs_login(page):
+                    os.makedirs(FAIL_DIR, exist_ok=True)
+                    login_shot = os.path.join(FAIL_DIR, "login_required.png")
+                    try:
+                        page.screenshot(path=login_shot)
+                    except Exception:
+                        login_shot = ""
+                    return BotRunReport(
+                        ok=False,
+                        needs_login=True,
+                        login_screenshot=login_shot,
+                        error="Сесія Facebook не активна. Виконайте вхід через start_vnc_login.sh.",
+                        duration_sec=int(time.time() - started),
+                    )
 
             try:
                 people = collect_people(page)
@@ -3273,11 +3447,6 @@ def main(dry_run=False):
 
     cleanup_chrome_locks()
     overrides = load_overrides()
-    today_str = date.today().strftime("%Y%%2F%m%%2F%d")
-    birthday_url = (
-        "https://www.facebook.com/events/birthdays/"
-        f"?extra_data[start_date]={today_str}&extra_data[notif_type]=birthday_reminder&ref=notif"
-    )
 
     with sync_playwright() as p:
         context = launch_browser_context(p)
@@ -3287,23 +3456,33 @@ def main(dry_run=False):
             goto_page(page, "https://www.facebook.com", timeout=45000)
             time.sleep(1.5)
             if needs_login(page):
-                if dry_run or not (sys.stdin and sys.stdin.isatty()):
-                    print("Потрібен вхід у Facebook. Запусти скрипт і залогінься один раз.")
+                if not ensure_logged_in(page, dry_run):
                     return
-                print("Потрібен вхід у Facebook у вікні браузера.")
-                input("Залогінься і натисни Enter ")
             else:
                 print("Сесія Facebook вже є, продовжую.")
             close_extra_pages(page)
             if dry_run:
                 print("Перевірка: повідомлення не відправляються.")
 
-            goto_page(page, birthday_url, timeout=45000)
+            if not open_birthdays_page(page, dry_run):
+                return
             try:
                 people = collect_people(page)
             except Exception as exc:
-                print("Не бачу список іменинників на сьогодні:", exc)
-                return
+                if needs_login(page):
+                    if not ensure_logged_in(page, dry_run):
+                        return
+                    close_extra_pages(page)
+                    if not open_birthdays_page(page, dry_run):
+                        return
+                    try:
+                        people = collect_people(page)
+                    except Exception as exc2:
+                        print("Не бачу список іменинників на сьогодні:", exc2)
+                        return
+                else:
+                    print("Не бачу список іменинників на сьогодні:", exc)
+                    return
             state = load_sent()
             pending = []
             skipped = []
@@ -3798,6 +3977,24 @@ def check_names():
             fails += 1
     if CLOSE_CHAT_RE.search("Закрити"):
         print("FAIL CLOSE_CHAT_RE спрацював на загальному «Закрити»")
+        fails += 1
+    for login_url in (
+        "https://www.facebook.com/login/?next=%2Fevents%2F",
+        "https://www.facebook.com/two_step_verification/two_factor/?encrypted_context=ABC",
+        "https://www.facebook.com/checkpoint/",
+    ):
+        if not LOGIN_URL_RE.search(login_url):
+            print(f"FAIL LOGIN_URL_RE не впізнав {login_url}")
+            fails += 1
+    if LOGIN_URL_RE.search("https://www.facebook.com/events/birthdays/"):
+        print("FAIL LOGIN_URL_RE спрацював на сторінці іменинників")
+        fails += 1
+    for unavail_txt in ("Ця сторінка недоступна", "This page isn't available"):
+        if not PAGE_UNAVAILABLE_RE.search(unavail_txt):
+            print(f"FAIL PAGE_UNAVAILABLE_RE не впізнав {unavail_txt}")
+            fails += 1
+    if PAGE_UNAVAILABLE_RE.search("Сьогоднішні дні народження"):
+        print("FAIL PAGE_UNAVAILABLE_RE спрацював на нормальному заголовку")
         fails += 1
 
     if fails:
